@@ -1,0 +1,47 @@
+[package]
+name = "voxchain"
+version = "1.1.0"
+edition = "2021"
+description = "KI-Vocal-Rack für FL Studio (VST3)"
+repository = "https://github.com/Simpsi/voxchain_ai"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+nice-plug = { version = "0.4.2", default-features = false, features = ["editor", "vst3", "unsafe_flush_denormals"] }
+nice-plug-egui = { version = "0.6.0", features = ["keyboard_focus_workaround"] }
+egui = { version = "0.37", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts", "bytemuck"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.5", features = ["json", "platform-verifier"] }
+copypasta = { version = "0.10", default-features = false, features = ["x11"] }
+dirs = "6"
+parking_lot = "0.12"
+atomic_float = "1.1"
+crossbeam-channel = "0.5"
+realfft = "3.5"
+# hosting the user's own VST3 plugins in slots
+vst3 = "0.3"
+libloading = "0.8"
+base64 = "0.23"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+
+[features]
+standalone = ["nice-plug/standalone"]
+
+[[bin]]
+name = "voxchain_standalone"
+path = "src/bin/standalone.rs"
+required-features = ["standalone"]
