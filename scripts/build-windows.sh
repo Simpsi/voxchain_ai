@@ -25,7 +25,7 @@ PKG="$OUT/pkg/$NAME"
 rm -rf "$PKG"
 mkdir -p "$PKG/VoxChain AI.vst3/Contents/x86_64-win" "$PKG/Lizenzen"
 cp "$DLL" "$PKG/VoxChain AI.vst3/Contents/x86_64-win/VoxChain AI.vst3"
-cp assets/OFL-MetalMania.txt "$PKG/Lizenzen/"
+cp assets/OFL-ChakraPetch.txt assets/OFL-VT323.txt "$PKG/Lizenzen/"
 # Windows line endings for Notepad
 sed 's/$/\r/' packaging/LIESMICH.txt > "$PKG/LIESMICH.txt"
 

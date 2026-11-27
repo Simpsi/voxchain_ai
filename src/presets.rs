@@ -21,9 +21,9 @@ pub struct Group {
 
 pub fn groups() -> Vec<Group> {
     vec![
-        Group { title: "WERKS-PRESETS", presets: factory() },
-        Group { title: "LUCY BEDROQUE · FÊTE DE LA VANILLE", presets: vanille() },
-        Group { title: "CHE", presets: che() },
+        Group { title: "Werks-Presets", presets: factory() },
+        Group { title: "Lucy Bedroque · Fête de la Vanille", presets: vanille() },
+        Group { title: "che", presets: che() },
     ]
 }
 

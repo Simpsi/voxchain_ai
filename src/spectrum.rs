@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Rect, Sense, Shape, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Mesh, Rect, Sense, Shape, Stroke, Ui};
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
@@ -227,64 +227,49 @@ impl SpectrumView {
         self.vocal_on || self.beat_on
     }
 
-    /// The card: title row with the live margin, then the plot.
-    pub fn show(&mut self, ui: &mut Ui, scope: &Scope, sr: f32) {
+    /// LCD panel: legend, the live "voice over beat" number, the two curves and frequency marks.
+    pub fn draw(&mut self, ui: &mut Ui, rect: Rect, scope: &Scope, sr: f32) {
         let active = self.update(scope, sr);
         if active {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
-
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("SPEKTRUM").size(11.5).strong().color(CHROME_LT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(m) = self.margin_db {
-                    let col = if (2.0..=7.0).contains(&m) { GOOD } else { WARN };
-                    ui.label(egui::RichText::new(format!("Stimme {m:+.1} dB")).size(11.0).color(col))
-                        .on_hover_text("Wie weit die Stimme im Präsenzbereich (1–4 kHz) über dem Beat liegt. Gut: +3…+6 dB für Rap, +1…+3 dB eingebettet.");
-                }
-            });
-        });
-
-        let w = ui.available_width();
-        let h = (ui.available_height() - 2.0).clamp(40.0, 140.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let p = ui.painter_at(rect);
-        p.rect_filled(rect, 4.0, Color32::from_rgb(8, 9, 12));
-
-        let x_of = |f: f32| rect.left() + rect.width() * ((f / F_LO).ln() / (F_HI / F_LO).ln());
+        let painter = ui.painter();
+        lcd(painter, rect, 10.0, 3.0);
+        let inner = rect.shrink(3.0);
+        let p = painter.with_clip_rect(inner);
+        let plot = inner.shrink2(vec2(0.0, 4.0));
+        let x_of = |f: f32| plot.left() + plot.width() * ((f / F_LO).ln() / (F_HI / F_LO).ln());
         let y_of = |db: f32| {
             let t = ((db - DB_BOTTOM) / (DB_TOP - DB_BOTTOM)).clamp(0.0, 1.0);
-            rect.bottom() - t * rect.height()
+            plot.bottom() - t * plot.height()
         };
 
-        // presence band, grid
+        // presence band and dashed frequency marks
         p.rect_filled(
-            Rect::from_x_y_ranges(x_of(PRESENCE.0)..=x_of(PRESENCE.1), rect.y_range()),
+            Rect::from_x_y_ranges(x_of(PRESENCE.0)..=x_of(PRESENCE.1), inner.y_range()),
             0.0,
-            Color32::from_rgba_unmultiplied(200, 228, 255, 9),
+            with_alpha(LCD_INK, 0.07),
         );
-        let grid = Color32::from_rgb(26, 28, 34);
         for f in [100.0, 1000.0, 10_000.0] {
             let x = x_of(f);
-            p.vline(x, rect.y_range(), Stroke::new(1.0, grid));
-        }
-        for db in [-24.0, -48.0, -72.0] {
-            p.hline(rect.x_range(), y_of(db), Stroke::new(1.0, grid));
+            let mut y = inner.top();
+            while y < inner.bottom() {
+                p.line_segment([pos2(x, y), pos2(x, (y + 3.0).min(inner.bottom()))], Stroke::new(1.0, with_alpha(LCD_INK, 0.18)));
+                y += 7.0;
+            }
         }
         for (f, t) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
-            p.text(pos2(x_of(f) + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, t, FontId::proportional(9.0), FAINT);
+            p.text(pos2(x_of(f) + 4.0, inner.bottom() - 2.0), Align2::LEFT_BOTTOM, t, lcd_font(16.0), LCD_FAINT);
         }
 
         let pts = |c: &[f32]| -> Vec<egui::Pos2> { self.freqs.iter().zip(c).map(|(&f, &d)| pos2(x_of(f), y_of(d))).collect() };
-
-        // beat: filled area
         if self.beat_on {
             let line = pts(&self.beat_db);
-            let fill = Color32::from_rgba_unmultiplied(120, 150, 210, 46);
+            let fill = with_alpha(LCD_INK, 0.16);
             let mut mesh = Mesh::default();
             for (i, q) in line.iter().enumerate() {
                 mesh.colored_vertex(*q, fill);
-                mesh.colored_vertex(pos2(q.x, rect.bottom()), fill);
+                mesh.colored_vertex(pos2(q.x, inner.bottom()), fill);
                 if i > 0 {
                     let k = (i * 2) as u32;
                     mesh.add_triangle(k - 2, k - 1, k);
@@ -292,20 +277,29 @@ impl SpectrumView {
                 }
             }
             p.add(Shape::mesh(mesh));
-            p.add(Shape::line(line, Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 200, 255, 150))));
+            p.add(Shape::line(line, Stroke::new(1.0, with_alpha(LCD_INK, 0.45))));
         }
-        // vocal: bright line
         if self.vocal_on {
-            p.add(Shape::line(pts(&self.vocal_db), Stroke::new(1.6, CHROME_HI)));
+            p.add(Shape::line(pts(&self.vocal_db), Stroke::new(2.4, LCD_INK)));
         }
-        if !self.vocal_on && !self.beat_on {
-            p.text(rect.center(), Align2::CENTER_CENTER, "— kein Signal —", FontId::proportional(10.5), FAINT);
+
+        // legend and the live margin
+        let lg = inner.left_top() + vec2(11.0, 5.0);
+        let r = p.text(lg, Align2::LEFT_TOP, "Stimme", lcd_font(19.0), LCD_INK);
+        p.text(pos2(r.right() + 14.0, lg.y), Align2::LEFT_TOP, "Beat", lcd_font(19.0), LCD_FAINT);
+        let rt = inner.right_top() + vec2(-11.0, 1.0);
+        match self.margin_db {
+            Some(m) => {
+                let r = p.text(rt, Align2::RIGHT_TOP, format!("{m:+.1} dB").replace('.', ","), lcd_font(34.0), LCD_INK);
+                p.text(pos2(rt.x, r.bottom() - 4.0), Align2::RIGHT_TOP, "über dem Beat", lcd_font(17.0), LCD_DIM);
+            }
+            None if !self.vocal_on && !self.beat_on => {
+                p.text(inner.center(), Align2::CENTER_CENTER, "kein Signal", lcd_font(20.0), LCD_FAINT);
+            }
+            None => {}
         }
-        // legend
-        let lx = rect.right() - 6.0;
-        p.text(pos2(lx, rect.top() + 4.0), Align2::RIGHT_TOP, "Stimme", FontId::proportional(9.5), CHROME_LT);
-        p.text(pos2(lx, rect.top() + 16.0), Align2::RIGHT_TOP, "Beat", FontId::proportional(9.5), Color32::from_rgb(150, 180, 235));
-        resp.on_hover_text("Weiß: deine Stimme nach VoxChain · Blau: Beat (Sidechain) · Hell: Präsenzbereich 1–4 kHz");
+        let resp = ui.interact(rect, ui.scope_id().with("spectrum"), Sense::hover());
+        resp.on_hover_text("Schwarze Linie: deine Stimme nach VoxChain · Fläche: der Beat (Sidechain) · Zahl: Stimme über dem Beat bei 1–4 kHz");
     }
 }
 

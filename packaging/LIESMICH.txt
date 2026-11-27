@@ -1,5 +1,5 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.1
+Version 1.2
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
@@ -7,14 +7,21 @@ Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
 
+NEU IN 1.2
+- Neue Oberfläche „Clear Grape“: durchsichtiges Traubenlila, grüne
+  Displays, schwarze Gummiknöpfe, orange Tasten
+- Alle 12 Module gleich groß in einer Reihe, in Signal-Reihenfolge, jedes
+  mit seinen drei wichtigsten Reglern. Klick auf den Modulnamen öffnet
+  alle Einstellungen.
+- Deine eigenen Plugins sitzen direkt in der Modulreihe (+ bei Pre, Mid,
+  Post)
+- Analyse-Ergebnisse per Klick anwenden (Tonart, Auto-Gain, Pegel an Beat)
+- Weniger Text: Werte erscheinen, solange du einen Knopf berührst,
+  Erklärungen stehen in der Hilfe (?)
+
 NEU IN 1.1
-- Eigene Presets speichern (auf Wunsch mit den Plugins in den Slots)
-- A/B-Vergleich zwischen zwei Versionen deiner Chain
-- Pitch & Formant im Tune-Modul (z. B. hochgepitchte Digicore-Vocals)
-- Live-Spektrum: deine Stimme gegen den Beat, mit Präsenz-Anzeige
-- Stimmprofil: die KI merkt sich Stimmlage und Klang deiner Stimme
-- Fenstergröße 70–150 % (⚙)
-- Schneller: die komplette Chain braucht rund ein Viertel weniger CPU
+- Eigene Presets, A/B-Vergleich, Pitch & Formant, Live-Spektrum,
+  Stimmprofil, Fenstergröße 70–150 %
 
 
 1. INSTALLIEREN (FL Studio 21, Windows 10/11, 64 Bit)
@@ -23,7 +30,8 @@ NEU IN 1.1
    ZIP → Eigenschaften → unten „Zulassen“ anhaken → OK, dann entpacken.
 2. Den Ordner „VoxChain AI.vst3“ komplett nach
        C:\Program Files\Common Files\VST3\
-   kopieren (Windows fragt nach Admin-Rechten).
+   kopieren (Windows fragt nach Admin-Rechten). Eine ältere Version
+   einfach überschreiben, deine Projekte und Presets bleiben erhalten.
 3. FL Studio öffnen → Options → Manage plugins → „Find installed plugins“.
 4. VoxChain AI liegt danach im Plugin-Browser unter Effects (VST3/New).
    Auf einen freien Insert-Slot deiner Vocal-Spur im Mixer ziehen.
@@ -31,27 +39,39 @@ NEU IN 1.1
 
 2. SO BENUTZT DU ES
 -------------------
-- Oben ein Preset wählen ODER links beschreiben, wie es klingen soll.
-- Nachschärfen mit kurzen Sätzen oder den Chips („mehr Hall“, „wärmer“).
-- ⟲ nimmt die letzte Preset-/KI-Änderung zurück.
-- A/B daneben: zwei Versionen vergleichen. Beim ersten Klick auf B startet
-  B als Kopie von A. Rechtsklick auf die andere Seite kopiert die aktive
+- Oben im grünen Display ein Preset wählen ODER in die grüne Zeile
+  darunter schreiben, wie es klingen soll.
+- Nachschärfen mit kurzen Sätzen oder den Chips („Mehr Hall“, „Wärmer“).
+- Jedes Modul zeigt seine drei wichtigsten Knöpfe. Ein Klick auf den
+  Modulnamen öffnet alle Einstellungen. Die orange LED unten im Modul
+  schaltet es an und aus.
+- Knöpfe: hoch/runter ziehen, Shift = fein, Doppelklick = Standardwert,
+  Mausrad geht auch. Der Wert steht unter dem Knopf, solange du ihn
+  berührst. Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten
+  auch per Klick weiter.
+- Der Pfeil neben dem Preset nimmt die letzte Preset-/KI-Änderung zurück.
+- A/B: zwei Versionen vergleichen. Beim ersten Klick auf B startet B als
+  Kopie von A. Rechtsklick auf die andere Seite kopiert die aktive
   Version dorthin. Beide Seiten werden mit dem Projekt gespeichert.
-- Der ?-Knopf oben rechts öffnet die Hilfe direkt im Plugin.
+- i neben dem Preset: was die Chain macht und welche deiner Plugins sie
+  nutzt. Ein oranger Punkt darauf heißt: Da steht etwas Neues.
+- ? oben rechts öffnet die Hilfe direkt im Plugin, ⚙ die Einstellungen.
 
 
 3. KI: ABO ODER API
 -------------------
-Claude-App (Abo), Standard:
+Links neben der grünen Zeile wählst du „Abo“ oder „API“.
+
+Abo (Claude-App), Standard:
   1. Wunsch eintippen → „Prompt kopieren“
   2. In der Claude-App (oder claude.ai) einfügen und senden
   3. Claudes Antwort kopieren (der ```json-Block reicht)
-  4. Im Plugin „Chain einfügen“
+  4. Im Plugin „Antwort einfügen“
   Kostet nichts extra, läuft über dein Claude-Abo.
 
 API (automatisch):
   - ⚙ → API-Key eintragen (Key gibt's auf platform.claude.com).
-  - Dann reicht „Chain bauen“, alles passiert im Plugin.
+  - Dann reicht „Chain bauen“ (oder Enter), alles passiert im Plugin.
   - Die API wird GETRENNT vom Abo abgerechnet (meist ein paar Cent pro
     Chain). Max-, Ultra- und Team-Pläne enthalten monatliche API-Credits,
     der Pro-Plan nicht.
@@ -68,31 +88,37 @@ Beat an VoxChain schicken (Sidechain), einmalig pro Projekt:
   4. In FLs Plugin-Fenster von VoxChain oben links aufs Zahnrad
      (nicht das ⚙ von VoxChain) → Processing → Connections →
      bei „Beat (Sidechain)“ statt „--“ die 1 wählen.
-  5. Play: Die BEAT-Anzeige oben im Plugin muss sich bewegen.
-Dann: „Analysieren“ drücken und den Song abspielen (bis 30 s).
-  - Tonart übernehmen: Tune auf die Tonart des Beats
-  - Pegel an Beat: Stimme ca. 4 dB über den Beat (1–4 kHz)
-  - Auto-Gain: Input auf ca. −18 dBFS
-  - An Beat anpassen: die KI stimmt Pegel, Präsenz, Tonart und Raum ab
-  - Stimmprofil speichern: merkt sich Stimmlage und Klang deiner Stimme
-    (mit deinem Mic) für alle Projekte. Die KI nutzt es, wenn es keine
-    aktuelle Analyse gibt. Löschen unter ⚙ → Stimmprofil.
+  5. Play: Der Beat-Balken unten links im Plugin muss sich bewegen.
 
-Spektrum (links unten, läuft immer mit):
-  weiße Linie = deine Stimme nach VoxChain, blaue Fläche = der Beat.
-  Die Zahl oben zeigt, wie weit die Stimme bei 1–4 kHz (Präsenz) über dem
-  Beat liegt: grün = gut (+2…+7 dB), gelb = zu leise oder sehr weit vorne.
+Dann unten rechts „Analysieren“ drücken und den Song abspielen (bis 30 s).
+Das Display darunter zeigt drei Werte. Ein Klick auf eine Zeile wendet
+sie an:
+  - Tonart: stellt Tune auf die Tonart des Beats
+  - Stimme: Auto-Gain, bringt den Input auf ca. −18 dBFS
+  - Über Beat: setzt die Stimme ca. 4 dB über den Beat (1–4 kHz)
+„An den Beat anpassen“: die KI stimmt Pegel, Präsenz, Tonart und Raum ab.
+
+Stimmprofil: ⚙ → Stimmprofil → „Aus Analyse speichern“ merkt sich
+Stimmlage und Klang deiner Stimme (mit deinem Mic) für alle Projekte. Die
+KI nutzt es, wenn es keine aktuelle Analyse gibt.
+
+Spektrum (unten in der Mitte, läuft immer mit):
+  Linie = deine Stimme nach VoxChain, Fläche = der Beat.
+  Die große Zahl zeigt, wie weit die Stimme bei 1–4 kHz (Präsenz) über
+  dem Beat liegt. Gut sind etwa +2…+7 dB.
 
 
 5. EIGENE PLUGINS
 -----------------
 Plugin-Slots (VST3 direkt in VoxChain):
-  - „+ Plugin laden“ oben im Rack: zeigt alle VST3-Plugins aus
+  - Die drei + in der Modulreihe: Klick zeigt alle VST3-Plugins aus
     C:\Program Files\Common Files\VST3. Bis zu 4 gleichzeitig.
   - Pre = direkt nach Input (vor Gate/Tune), Mid = nach Tone & Air
     (vor Double/Delay/Hall), Post = nach Delay/Hall (vor dem Limiter).
     Pre und Mid laufen mono, Post stereo – Hall/Stereo-Effekte also in Post.
-  - „Fenster“ öffnet die Oberfläche des Plugins, der Schalter = Bypass.
+  - Ein geladenes Plugin steht als schmaler Streifen in der Reihe:
+    LED oben = an/aus, Klick auf den Namen = Fenster öffnen, Position
+    ändern, Entfernen.
   - Plugins und ihre Einstellungen werden mit dem FL-Projekt gespeichert.
   - Nur VST3: FL-eigene Plugins (Fruity …) und VST2 gehen nicht.
 
@@ -100,10 +126,11 @@ Meine Plugins (für die KI):
   ⚙ → Meine Plugins → „Liste…“ → „Scannen“ liest die FL-Plugin-Datenbank
   (inkl. Fruity-Plugins) und den VST3-Ordner. Mit „In KI-Chains verwenden“
   baut die KI deine Plugins ein, z. B. „che-Chain mit meinem Auto-Tune“.
-  Links unter dem Chain-Namen steht dann, was wohin kommt:
-  - VST3-Plugins legt sie in einen VoxChain-Slot → „In Slot laden“ klicken
+  Unter i steht dann, was wohin kommt:
+  - VST3-Plugins legt sie in einen VoxChain-Slot → „In Slot laden“
   - FL-eigene Plugins kommen über oder unter VoxChain in den Mixer
-  Die Einstellungen pro Plugin stehen jeweils darunter (📋 kopiert alles).
+  Die Einstellungen pro Plugin stehen jeweils darunter („Kopieren“ nimmt
+  alles mit).
 
 
 6. PRESETS
@@ -114,21 +141,22 @@ Meine Plugins (für die KI):
 - che: MARCELINE, BA$$, Tell U Sum.
 Die Artist-Presets sind eigene Annäherungen, gebaut aus Beschreibungen
 der Songs, keine Original-Einstellungen. Jede Stimme und jeder Beat ist
-anders: danach mit der KI oder an den Knöpfen anpassen. „Erklärung“ unter
-dem Chain-Namen zeigt, was eine Chain macht.
+anders: danach mit der KI oder an den Knöpfen anpassen. i zeigt, was
+eine Chain macht.
 
 Eigene Presets:
-  - Preset-Menü → Spalte „Meine Presets“ → „+ Aktuelle speichern…“.
+  - Preset-Display → Spalte „Meine Presets“ → „+ Aktuelle speichern…“.
   - „Plugin-Slots mitspeichern“: deine geladenen VST3s kommen samt
     Einstellungen mit (im Menü mit 🔌 markiert).
   - Löschen: das ✖ neben dem Preset zweimal klicken.
   - Gespeichert als .json in %APPDATA%\VoxChain\Presets. Zum Teilen die
-    Datei weitergeben; der Inhalt lässt sich auch per „Chain einfügen“
-    laden (dann ohne Slots).
+    Datei weitergeben; der Inhalt lässt sich auch per „Antwort einfügen“
+    laden (dann ohne Plugins).
 
 Pitch & Formant (im Tune-Modul):
-  - Pitch transponiert die Stimme (±12 Halbtöne), Formant macht sie
-    kleiner/heller (+) oder größer/dunkler (−), ohne die Tonhöhe zu ändern.
+  - Pitch ist einer der drei Tune-Knöpfe und transponiert die Stimme
+    (±12 Halbtöne). Formant (Klick auf „Tune“) macht sie kleiner/heller (+)
+    oder größer/dunkler (−), ohne die Tonhöhe zu ändern.
   - Für Pitched-Up-Vocals z. B. Pitch +3…+5 und Formant +1…+2.
   - Beides braucht Tune an. Amount auf 0 % = nur Pitch/Formant ohne
     Autotune.
@@ -140,25 +168,27 @@ Pitch & Formant (im Tune-Modul):
   aus. Beim Einsingen Tune ausschalten, sonst hörst du dich verzögert.
 - Die Stimme wird intern mono verarbeitet (Vocals sind mono),
   Double/Delay/Hall machen sie wieder stereo.
-- Wenn Tippen im Plugin-Fenster nicht klappt: Text woanders schreiben,
-  kopieren und im Plugin „Einfügen“ nutzen (beim Preset-Namen: 📋).
+- Wenn Tippen im Plugin-Fenster nicht klappt: im API-Modus den Text
+  woanders schreiben, kopieren und „Einfügen“ drücken (beim Preset-Namen
+  genauso). Im Abo-Modus den Wunsch einfach in der Claude-App dazuschreiben.
 - Fenster zu groß oder zu klein: ⚙ → Fenstergröße. Wächst das FL-Fenster
   nicht sofort mit, das Plugin-Fenster einmal schließen und neu öffnen.
 - Die Plugin-Slots laufen in VoxChain selbst. Stürzt ein geladenes Plugin
-  ab, reißt es FL mit (wie in jedem Host). Plugin-Parameter in den Slots
-  lassen sich nicht in FL automatisieren.
+  ab, reißt es FL mit (wie in jedem Host). Plugin-Parameter darin lassen
+  sich nicht in FL automatisieren.
 - Getestet unter Linux (auch das Laden echter VST3-Plugins). Die
   Windows-Version ist cross-kompiliert und noch nicht in FL Studio selbst
-  ausprobiert, besonders die Plugin-Fenster der Slots und das Umschalten
-  der Fenstergröße nicht.
+  ausprobiert, besonders die Plugin-Fenster und das Umschalten der
+  Fenstergröße nicht.
   Wenn etwas hakt: Screenshot oder kurze Beschreibung schicken.
 - Das Plugin ist nicht digital signiert.
 
 
 8. LIZENZEN
 -----------
-- Logo-Schrift „Metal Mania“ von Open Window, SIL Open Font License 1.1
-  (siehe Lizenzen\OFL-MetalMania.txt).
+- Schriften „Chakra Petch“ (The Chakra Petch Project Authors) und „VT323“
+  (The VT323 Project Authors), SIL Open Font License 1.1
+  (siehe Lizenzen\OFL-ChakraPetch.txt und Lizenzen\OFL-VT323.txt).
 - Verwendet Open-Source-Bibliotheken mit freizügigen Lizenzen
   (u. a. nice-plug, egui, serde, ureq, realfft, vst3, libloading).
-- Der Quellcode liegt als eigene ZIP bei (BAUEN.txt erklärt das Kompilieren).
+- Quellcode: https://github.com/Simpsi/voxchain_ai

@@ -1,6 +1,6 @@
 [package]
 name = "voxchain"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "KI-Vocal-Rack für FL Studio (VST3)"
 repository = "https://github.com/Simpsi/voxchain_ai"
