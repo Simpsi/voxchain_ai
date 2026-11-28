@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.2-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.2.1-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.2-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.2.1-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -51,14 +51,14 @@ Dazu kommen:
 - **Live-Spektrum** deiner Stimme gegen den Beat
 - **Eigene Presets** (auf Wunsch samt Slot-Plugins) und **A/B-Vergleich**
 - **Stimmprofil**: Die KI merkt sich Stimmlage und Klang deiner Stimme für alle Projekte
-- **Artist-Presets** zu Lucy Bedroque (*Fête de la Vanille*) und che
+- **Artist-Presets** zu Lucy Bedroque (*Fête de la Vanille*), che und Pz'
 - Oberfläche im „Clear Grape“-Look: durchsichtiges Traubenlila, grüne Displays, Gummiknöpfe – alle Module gleich groß, skalierbar von 70 bis 150 %
 
 ## Installation
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.2-Windows.zip](release/VoxChain-AI-1.2-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.2.1-Windows.zip](release/VoxChain-AI-1.2.1-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -78,7 +78,7 @@ Alle zwölf Module stehen in Signal-Reihenfolge nebeneinander, jedes mit seinen 
 
 ![Alle Einstellungen eines Moduls](docs/module.png)
 
-- **Knöpfe:** ziehen, Shift = fein, Doppelklick = Standardwert, Mausrad geht auch. Der Wert erscheint, solange du den Knopf berührst.
+- **Knöpfe:** ziehen, Shift = fein, Doppelklick = Standardwert, Mausrad geht auch. Knöpfe mit Stufen (Sättigung *Modus*, Delay *Time*) schalten per Klick oder Mausrad weiter. Der Wert erscheint, solange du den Knopf berührst.
 - **i** neben dem Preset zeigt, was die Chain macht und welche deiner Plugins sie nutzt.
 - **?** öffnet die Hilfe direkt im Plugin, **⚙** die Einstellungen.
 
@@ -125,6 +125,7 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 - **Werks-Presets** nach Sound: Clean Pop Lead, Trap Hard-Tune, Dreamy Melodic, Rage Distorted, Smooth R&B, Ad-Libs Wide, Pitched-Up Digicore, Lo-Fi Telefon, Rap Dry & Upfront
 - **Lucy Bedroque · Fête de la Vanille**: der EP-Sound plus ein Preset pro Song
 - **che**: MARCELINE, BA$$, Tell U Sum
+- **Pz'**: Havana
 - **Meine Presets**: *+ Aktuelle speichern…* legt die aktuelle Chain ab, auf Wunsch mit den Plugins in den Slots (🔌). Die Dateien liegen in `%APPDATA%\VoxChain\Presets` und lassen sich weitergeben.
 
 > Die Artist-Presets sind eigene Annäherungen, gebaut aus Beschreibungen der Songs – keine Original-Einstellungen und keine Verbindung zu den Künstlern.
@@ -157,13 +158,13 @@ Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an | ≈ 0,77 µs pro Sample · **3,7 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 1,07 µs pro Sample · 5,1 % |
+| Alle Module an | ≈ 0,73 µs pro Sample · **3,5 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 0,96 µs pro Sample · 4,6 % |
 | Teuerste Module | Hall ≈ 0,22 µs · Tune ≈ 0,15 µs pro Sample |
-| Langsamster Block (99,9 %) | ≈ 105 µs von 1333 µs Zeitbudget |
+| Langsamster Block (99,9 %) | ≈ 90 µs von 1333 µs Zeitbudget |
 | Speicher-Allokationen im Audio-Thread | **0** |
 | Live-Spektrum | < 1 ns pro Sample im Audio-Thread · ≈ 20 µs pro Bild in der Oberfläche |
-| Oberfläche | ≈ 0,6 ms pro Bild · im Leerlauf ≈ 4 Bilder/s statt 30 |
+| Oberfläche | ≈ 0,4–0,8 ms pro Bild · im Leerlauf ≈ 4 Bilder/s statt 30 |
 
 Ausgeschaltete Module kosten praktisch nichts. Tune braucht ca. 40 ms Vorlauf, den FL beim Abspielen automatisch ausgleicht.
 

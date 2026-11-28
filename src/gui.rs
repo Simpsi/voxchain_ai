@@ -48,7 +48,7 @@ const HELP: &[(&str, &[&str])] = &[
         &[
             "Jedes Modul zeigt seine drei wichtigsten Regler. Ein Klick auf den Modulnamen öffnet alle Einstellungen.",
             "Knöpfe: ziehen zum Drehen, Shift = fein, Doppelklick = Standardwert, Mausrad geht auch. Der Wert erscheint, solange du den Knopf berührst.",
-            "Knöpfe mit Stufen (Modus, Delay-Time) schalten auch per Klick weiter.",
+            "Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten per Klick oder Mausrad weiter.",
             "Die orange LED unten im Modul schaltet es an und aus.",
             "A/B: zwei Versionen vergleichen. Beim ersten Klick auf B startet B als Kopie von A, Rechtsklick kopiert die aktive Version auf die andere Seite. Beide werden mit dem Projekt gespeichert.",
             "Das i neben dem Preset zeigt, was die Chain macht und welche deiner Plugins sie nutzt. Ein Punkt darauf heißt: Da steht etwas Neues.",
@@ -86,7 +86,7 @@ const HELP: &[(&str, &[&str])] = &[
     (
         "Presets",
         &[
-            "Werks-Presets sind nach Sound benannt. Die Artist-Presets (Lucy Bedroque, che) sind eigene Annäherungen, keine Original-Settings.",
+            "Werks-Presets sind nach Sound benannt. Die Artist-Presets (Lucy Bedroque, che, Pz') sind eigene Annäherungen, keine Original-Settings.",
             "Eigene Presets: Preset-Display › „+ Aktuelle speichern…“. Mit „Plugin-Slots mitspeichern“ kommen deine geladenen VST3s samt Einstellungen mit (🔌). ✖ zweimal klicken = Löschen.",
             "Die Dateien liegen in %APPDATA%\\VoxChain\\Presets. Ihr Inhalt lässt sich auch mit „Antwort einfügen“ als Chain laden.",
         ],
@@ -482,14 +482,13 @@ impl VoxGui {
             self.undo.remove(0);
         }
         self.params.apply(setter, &spec.settings);
+        // a fresh AI explanation or plugins to place: point at the i key
+        self.info_new = prompt.is_some() || !spec.external_plugins.is_empty();
         let mut ai = self.params.ai.write();
         ai.chain_name = spec.name.clone();
         ai.explanation = spec.explanation.clone();
         ai.external = spec.external_plugins.clone();
         ai.sources.clear();
-        drop(ai);
-        self.info_new = !spec.external_plugins.is_empty();
-        let mut ai = self.params.ai.write();
         if let Some(p) = prompt {
             ai.history.push(HistoryItem {
                 prompt: p.to_string(),
@@ -801,7 +800,10 @@ impl VoxGui {
         );
 
         let lcd_r = Rect::from_min_size(pos2(logo.right() + 18.0, r.center().y - 21.0), vec2(300.0, 42.0));
-        let resp = ui.interact(lcd_r, ui.scope_id().with("preset_lcd"), Sense::click()).on_hover_text("Preset laden oder speichern");
+        let resp = ui
+            .interact(lcd_r, ui.scope_id().with("preset_lcd"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Preset laden oder speichern");
         self.preset_lcd(&painter, lcd_r, resp.hovered());
         if resp.clicked() {
             self.user_presets = user_presets::list();
@@ -905,9 +907,17 @@ impl VoxGui {
                         ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.16)));
                         ui.add_space(6.0);
                     };
+                    let button_font = egui::TextStyle::Button.resolve(ui.style());
                     for (gi, g) in self.presets.iter().enumerate() {
+                        // each column as wide as its longest entry, so short artist lists stay narrow
+                        let painter = ui.painter();
+                        let widest = g
+                            .presets
+                            .iter()
+                            .map(|p| text_width(painter, &p.label, &button_font) + 18.0)
+                            .fold(text_width(painter, g.title, &bold(12.0)) + 4.0, f32::max);
                         ui.vertical(|ui| {
-                            ui.set_width(if gi == 0 { 170.0 } else { 215.0 });
+                            ui.set_width(widest.clamp(130.0, 230.0));
                             menu_header(ui, g.title);
                             for (pi, p) in g.presets.iter().enumerate() {
                                 let r = ui.add(egui::Button::selectable(p.spec.name == name, p.label.as_str()).min_size(vec2(ui.available_width(), 0.0)));
@@ -1088,7 +1098,7 @@ impl VoxGui {
         });
         if has_text {
             let cr = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(22.0, 22.0));
-            let c = ui.interact(cr, ui.scope_id().with("prompt_clear"), Sense::click()).on_hover_text("Leeren");
+            let c = ui.interact(cr, ui.scope_id().with("prompt_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Leeren");
             draw_icon(ui.painter(), cr, Icon::Close, if c.hovered() { LCD_INK } else { LCD_DIM }, 12.0);
             if c.clicked() {
                 self.prompt.clear();
@@ -1207,7 +1217,10 @@ impl VoxGui {
         let open = self.detail == Some(m);
 
         let head = Rect::from_min_size(r.min, vec2(r.width(), 48.0));
-        let hr = ui.interact(head, ui.scope_id().with(("module", m as u8)), Sense::click()).on_hover_text("Alle Einstellungen");
+        let hr = ui
+            .interact(head, ui.scope_id().with(("module", m as u8)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Alle Einstellungen");
         if hr.clicked() {
             self.detail = if open { None } else { Some(m) };
         }
@@ -1236,7 +1249,10 @@ impl VoxGui {
             gr_leds(&painter, Rect::from_center_size(pos2(r.center().x, r.bottom() - 44.0), vec2(52.0, 6.0)), if on { gr } else { 0.0 }, face);
         }
         let pr = Rect::from_center_size(pos2(r.center().x, r.bottom() - 20.0), vec2(34.0, 22.0));
-        let presp = ui.interact(pr, ui.scope_id().with(("power", m as u8)), Sense::click()).on_hover_text(if on { "Ausschalten" } else { "Einschalten" });
+        let presp = ui
+            .interact(pr, ui.scope_id().with(("power", m as u8)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if on { "Ausschalten" } else { "Einschalten" });
         led_pill(&painter, pr, on, face, presp.hovered());
         if presp.clicked() {
             let bp = m.on_param(&p);
@@ -1334,6 +1350,7 @@ impl VoxGui {
         let kr = Rect::from_center_size(pos2(r.center().x, r.center().y - 22.0), vec2(18.0, 18.0));
         let enabled = free.is_some();
         let resp = ui.interact(kr.expand(3.0), ui.scope_id().with(("insert", pos as u8)), if enabled { Sense::click() } else { Sense::hover() });
+        let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         let hi = if enabled && resp.hovered() { 0.55 } else { 0.35 };
         gradient_rrect(&painter, kr, 9.0, over(base, Color32::WHITE, hi), over(base, Color32::WHITE, 0.12));
         draw_icon(&painter, kr, Icon::Plus, if enabled { Color32::WHITE } else { TEXT_FAINT }, 11.0);
@@ -1572,6 +1589,7 @@ impl VoxGui {
         for (i, (label, value, tip)) in rows.iter().enumerate() {
             let rr = Rect::from_min_size(pos2(area.left() - 5.0, area.top() + i as f32 * row_h), vec2(area.width() + 10.0, row_h));
             let resp = ui.interact(rr, ui.scope_id().with(("analysis_row", i)), if tip.is_some() { Sense::click() } else { Sense::hover() });
+            let resp = if tip.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
             if tip.is_some() && resp.hovered() {
                 painter.rect_filled(rr, egui::CornerRadius::same(3), with_alpha(LCD_INK, 0.10));
             }
@@ -2167,13 +2185,14 @@ fn plugin_strip(ui: &mut Ui, r: Rect, i: usize, v: &SlotView, action: &mut Optio
 
     let led = Rect::from_center_size(pos2(r.center().x, r.top() + 17.0), vec2(20.0, 14.0));
     let lr = ui.interact(led, ui.scope_id().with(("plugin_led", i)), if v.loaded { Sense::click() } else { Sense::hover() });
+    let lr = if v.loaded { lr.on_hover_cursor(egui::CursorIcon::PointingHand) } else { lr };
     led_pill(&painter, led, on, face, v.loaded && lr.hovered());
     if lr.on_hover_text(if on { "An (Klick = Bypass)" } else { "Bypass (Klick = an)" }).clicked() {
         *action = Some(SlotAction::Bypass(i, on));
     }
 
     let body = Rect::from_min_max(pos2(r.left(), led.bottom() + 6.0), r.max);
-    let resp = ui.interact(body, ui.scope_id().with(("plugin", i)), Sense::click());
+    let resp = ui.interact(body, ui.scope_id().with(("plugin", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() {
         painter.rect_filled(body.shrink2(vec2(2.0, 0.0)).with_max_y(r.bottom() - 4.0), egui::CornerRadius::same(6), with_alpha(Color32::WHITE, 0.07));
     }

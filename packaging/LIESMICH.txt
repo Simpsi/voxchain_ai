@@ -1,11 +1,18 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.2
+Version 1.2.1
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.2.1
+- Neues Artist-Preset: Pz' – Havana
+- Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten auch
+  per Mausrad weiter
+- Kleinere Korrekturen nach einem Review (z. B. zeigt das Spektrum
+  „unter dem Beat“, wenn die Stimme leiser ist)
 
 NEU IN 1.2
 - Neue Oberfläche „Clear Grape“: durchsichtiges Traubenlila, grüne
@@ -48,7 +55,7 @@ NEU IN 1.1
 - Knöpfe: hoch/runter ziehen, Shift = fein, Doppelklick = Standardwert,
   Mausrad geht auch. Der Wert steht unter dem Knopf, solange du ihn
   berührst. Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten
-  auch per Klick weiter.
+  per Klick oder Mausrad weiter.
 - Der Pfeil neben dem Preset nimmt die letzte Preset-/KI-Änderung zurück.
 - A/B: zwei Versionen vergleichen. Beim ersten Klick auf B startet B als
   Kopie von A. Rechtsklick auf die andere Seite kopiert die aktive
@@ -139,6 +146,7 @@ Meine Plugins (für die KI):
   Pitched-Up Digicore …).
 - Lucy Bedroque · Fête de la Vanille: EP-Sound plus ein Preset pro Song.
 - che: MARCELINE, BA$$, Tell U Sum.
+- Pz': Havana.
 Die Artist-Presets sind eigene Annäherungen, gebaut aus Beschreibungen
 der Songs, keine Original-Einstellungen. Jede Stimme und jeder Beat ist
 anders: danach mit der KI oder an den Knöpfen anpassen. i zeigt, was

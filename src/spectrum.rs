@@ -290,8 +290,10 @@ impl SpectrumView {
         let rt = inner.right_top() + vec2(-11.0, 1.0);
         match self.margin_db {
             Some(m) => {
-                let r = p.text(rt, Align2::RIGHT_TOP, format!("{m:+.1} dB").replace('.', ","), lcd_font(34.0), LCD_INK);
-                p.text(pos2(rt.x, r.bottom() - 4.0), Align2::RIGHT_TOP, "über dem Beat", lcd_font(17.0), LCD_DIM);
+                // "+2,4 dB über dem Beat" or "3,1 dB unter dem Beat"
+                let (value, words) = if m >= 0.0 { (format!("{m:+.1} dB"), "über dem Beat") } else { (format!("{:.1} dB", -m), "unter dem Beat") };
+                let r = p.text(rt, Align2::RIGHT_TOP, value.replace('.', ","), lcd_font(34.0), LCD_INK);
+                p.text(pos2(rt.x, r.bottom() - 4.0), Align2::RIGHT_TOP, words, lcd_font(17.0), LCD_DIM);
             }
             None if !self.vocal_on && !self.beat_on => {
                 p.text(inner.center(), Align2::CENTER_CENTER, "kein Signal", lcd_font(20.0), LCD_FAINT);
@@ -299,7 +301,7 @@ impl SpectrumView {
             None => {}
         }
         let resp = ui.interact(rect, ui.scope_id().with("spectrum"), Sense::hover());
-        resp.on_hover_text("Schwarze Linie: deine Stimme nach VoxChain · Fläche: der Beat (Sidechain) · Zahl: Stimme über dem Beat bei 1–4 kHz");
+        resp.on_hover_text("Linie: deine Stimme nach VoxChain · Fläche: der Beat (Sidechain) · Zahl: Abstand der Stimme zum Beat bei 1–4 kHz");
     }
 }
 

@@ -24,6 +24,7 @@ pub fn groups() -> Vec<Group> {
         Group { title: "Werks-Presets", presets: factory() },
         Group { title: "Lucy Bedroque · Fête de la Vanille", presets: vanille() },
         Group { title: "che", presets: che() },
+        Group { title: "Pz'", presets: pz() },
     ]
 }
 
@@ -113,7 +114,7 @@ fn factory() -> Vec<Preset> {
     s.limiter.drive_db = 2.0;
     out.push(preset(
         "Trap Hard-Tune Lead",
-        "Moderner Trap-Lead: Tune mit 0 ms Retune-Speed für den harten, robotischen Snap, kräftige FET-Kompression, helle Höhen und ein Hauch Double für Breite. Dotted-1/8-Delay und kurzer Hall bleiben im Hintergrund. Tipp: Mit Key und Scale passend zum Beat klingt das Tuning am saubersten.",
+        "Moderner Trap-Lead: Tune mit 0 ms Speed für den harten, robotischen Snap, kräftige FET-Kompression, helle Höhen und ein Hauch Double für Breite. Dotted-1/8-Delay und kurzer Hall bleiben im Hintergrund. Tipp: Mit Tonart und Skala passend zum Beat klingt das Tuning am saubersten.",
         s,
     ));
 
@@ -137,7 +138,7 @@ fn factory() -> Vec<Preset> {
     s.limiter.drive_db = 1.0;
     out.push(preset(
         "Dreamy Melodic",
-        "Verträumter, melodischer Underground-Sound: schnelles Tuning, viel Air, breite Doubles und ein großer, weicher Hall mit 1/4-Ping-Pong-Delay, die beim Singen abtauchen und in den Pausen aufblühen. Tipp: Für noch mehr Engel-Vibe den Reverb-Mix Richtung 30 % ziehen.",
+        "Verträumter, melodischer Underground-Sound: schnelles Tuning, viel Air, breite Doubles und ein großer, weicher Hall mit 1/4-Ping-Pong-Delay, die beim Singen abtauchen und in den Pausen aufblühen. Tipp: Für noch mehr Engel-Vibe den Hall-Mix Richtung 30 % ziehen.",
         s,
     ));
 
@@ -333,7 +334,7 @@ fn vanille() -> Vec<Preset> {
     out.push(styled(
         "I Am, She Is, We Are",
         ARTIST,
-        "Der Opener wird in Reviews mit einem Wort beschrieben: Helligkeit – hübscher, reiner Gesang mit Party-Feeling. Darum die meiste Air aller Lucy-Presets (+7 dB ab 12 kHz), mehr Präsenz, Warm-Sättigung für Energie und ein schnelles, weiches Tuning (6 ms). Dotted-1/8-Delay für Bounce, der Hall ist kürzer als bei den ruhigen Songs. Tipp: Im Song gibt es einen kleinen Tonartwechsel – mit Scale „Chromatic“ folgt das Tuning von selbst; mit fester Tonart musst du sie an der Stelle umstellen.",
+        "Der Opener wird in Reviews mit einem Wort beschrieben: Helligkeit – hübscher, reiner Gesang mit Party-Feeling. Darum die meiste Air aller Lucy-Presets (+7 dB ab 12 kHz), mehr Präsenz, Warm-Sättigung für Energie und ein schnelles, weiches Tuning (6 ms). Dotted-1/8-Delay für Bounce, der Hall ist kürzer als bei den ruhigen Songs. Tipp: Im Song gibt es einen kleinen Tonartwechsel – mit Skala „Chromatisch“ folgt das Tuning von selbst; mit fester Tonart musst du sie an der Stelle umstellen.",
         s,
     ));
 
@@ -356,7 +357,7 @@ fn vanille() -> Vec<Preset> {
     out.push(styled(
         "How to Pretend",
         ARTIST,
-        "Der meistgehörte Song der EP. Die Vocals werden als ätherisch beschrieben, wie eine ruhige Trance, in der man schwebt. Darum das weichste Tuning (12 ms), sanftere Kompression, Tape-Wärme, viel Air und der größte Raum aller Presets: 4,5 s Hall mit 30 % Mix plus 1/4-Ping-Pong mit langen Wiederholungen – beides duckt, solange du singst, und blüht in den Pausen auf. Das Original steht laut Tunebat in D-Dur bei rund 95 BPM; für deinen eigenen Beat lieber „Tonart übernehmen“ nutzen.",
+        "Der meistgehörte Song der EP. Die Vocals werden als ätherisch beschrieben, wie eine ruhige Trance, in der man schwebt. Darum das weichste Tuning (12 ms), sanftere Kompression, Tape-Wärme, viel Air und der größte Raum aller Presets: 4,5 s Hall mit 30 % Mix plus 1/4-Ping-Pong mit langen Wiederholungen – beides duckt, solange du singst, und blüht in den Pausen auf. Das Original steht laut Tunebat in D-Dur bei rund 95 BPM; für deinen eigenen Beat lieber analysieren und auf „Tonart“ klicken.",
         s,
     ));
 
@@ -380,7 +381,7 @@ fn vanille() -> Vec<Preset> {
     out.push(styled(
         "Mimosa",
         ARTIST,
-        "Mimosa wird vor allem für den catchy Flow und das nostalgische Gefühl gelobt, zum Vocal-Sound selbst gibt es kaum Beschreibungen. Das Preset ist deshalb aus dem EP-Sound abgeleitet, nur direkter und verspielter: schnelles Tuning (5 ms), weniger Doubles, damit der Flow klar bleibt, 1/8-Ping-Pong für Bounce und ein mittlerer, heller Raum. Ist es dir zu trocken, zieh den Reverb-Mix Richtung 25 %.",
+        "Mimosa wird vor allem für den catchy Flow und das nostalgische Gefühl gelobt, zum Vocal-Sound selbst gibt es kaum Beschreibungen. Das Preset ist deshalb aus dem EP-Sound abgeleitet, nur direkter und verspielter: schnelles Tuning (5 ms), weniger Doubles, damit der Flow klar bleibt, 1/8-Ping-Pong für Bounce und ein mittlerer, heller Raum. Ist es dir zu trocken, zieh den Hall-Mix Richtung 25 %.",
         s,
     ));
 
@@ -405,7 +406,7 @@ fn vanille() -> Vec<Preset> {
     out.push(styled(
         "Hot Boy",
         ARTIST,
-        "Der kürzeste und wildeste Track: halb Rap, halb Indietronica, schnelle Zeilen, tanzbar, am Ende mit hochfliegenden Vocals. Darum ist die Chain direkter: härteres Tuning (2 ms), kräftige FET-Kompression, Warm-Sättigung und mehr Mitten und Präsenz, damit schnelle Silben durchkommen. Weniger Doubles, kurzes 1/8-Delay und ein kleinerer Raum, der stark duckt. Das Gate ist aus, damit Atmer drin bleiben (im Song gibt es sogar einen Atem-Part vor dem Drop). Tipp: Für den Schluss den Reverb-Mix auf etwa 25 % automatisieren.",
+        "Der kürzeste und wildeste Track: halb Rap, halb Indietronica, schnelle Zeilen, tanzbar, am Ende mit hochfliegenden Vocals. Darum ist die Chain direkter: härteres Tuning (2 ms), kräftige FET-Kompression, Warm-Sättigung und mehr Mitten und Präsenz, damit schnelle Silben durchkommen. Weniger Doubles, kurzes 1/8-Delay und ein kleinerer Raum, der stark duckt. Das Gate ist aus, damit Atmer drin bleiben (im Song gibt es sogar einen Atem-Part vor dem Drop). Tipp: Für den Schluss den Hall-Mix auf etwa 25 % automatisieren.",
         s,
     ));
 
@@ -505,7 +506,7 @@ fn che() -> Vec<Preset> {
     out.push(styled(
         "MARCELINE",
         ARTIST,
-        "Auf REST IN BASS gilt MARCELINE als der Moment, in dem che das Chaos etwas runterfährt und mehr Atmosphäre baut; die Stimme ist klarer als auf den anderen Tracks, aber immer noch aggressiv getunt. Darum: hartes Tuning (0 ms), kräftige FET-Kompression, aber nur dosierte Crunch-Verzerrung (12 dB, 35 % parallel), damit die Wörter verständlich bleiben. Mehr Raum als bei typischen Rage-Vocals: 1/4-Delay und mittelgroßer Hall, die in den Pausen aufgehen. Low-Cut bei 150 Hz lässt den 808s Platz. Tipp: Key und Scale vom Beat übernehmen, dann ist der Autotune-Snap am deutlichsten.",
+        "Auf REST IN BASS gilt MARCELINE als der Moment, in dem che das Chaos etwas runterfährt und mehr Atmosphäre baut; die Stimme ist klarer als auf den anderen Tracks, aber immer noch aggressiv getunt. Darum: hartes Tuning (0 ms), kräftige FET-Kompression, aber nur dosierte Crunch-Verzerrung (12 dB, 35 % parallel), damit die Wörter verständlich bleiben. Mehr Raum als bei typischen Rage-Vocals: 1/4-Delay und mittelgroßer Hall, die in den Pausen aufgehen. Low-Cut bei 150 Hz lässt den 808s Platz. Tipp: Tonart vom Beat übernehmen (analysieren, dann auf „Tonart“ klicken), dann ist der Autotune-Snap am deutlichsten.",
         s,
     ));
 
@@ -525,7 +526,7 @@ fn che() -> Vec<Preset> {
     out.push(styled(
         "BA$$",
         ARTIST,
-        "Der Closer von REST IN BASS: ein verträumtes Beach-House-Sample unter Schichten von verkohlter Kompression und verzerrten Bässen, darüber der melodische che. Darum die härteste Chain: zwei Kompressoren am Anschlag, Crunch mit 20 dB Drive, und der Limiter fährt 7 dB rein – das klingt absichtlich gequetscht und „fried“. Dotted-1/4-Delay und ein größerer Hall bringen das Verträumte zurück, ducken aber stark, solange du rappst. Low-Cut bei 160 Hz, weil der Bass im Beat alles darunter braucht. Klingt es dir zu kaputt, zuerst den Saturation-Mix auf etwa 35 % runter.",
+        "Der Closer von REST IN BASS: ein verträumtes Beach-House-Sample unter Schichten von verkohlter Kompression und verzerrten Bässen, darüber der melodische che. Darum die härteste Chain: zwei Kompressoren am Anschlag, Crunch mit 20 dB Drive, und der Limiter fährt 7 dB rein – das klingt absichtlich gequetscht und „fried“. Dotted-1/4-Delay und ein größerer Hall bringen das Verträumte zurück, ducken aber stark, solange du rappst. Low-Cut bei 160 Hz, weil der Bass im Beat alles darunter braucht. Klingt es dir zu kaputt, zuerst den Sättigungs-Mix auf etwa 35 % runter.",
         s,
     ));
 
@@ -555,6 +556,48 @@ fn che() -> Vec<Preset> {
     out
 }
 
+// =============================================================================================
+// Pz' (inspired)
+//
+// "Havana" (1 Jan 2026, prod. rue.de.sevres) is described as a dreamy beat (mellow piano,
+// fluttering synth, an odd vocal sample, chill but punchy drums) under a patient, clear delivery
+// whose lines cut cleanly through. Tunebat lists C major at 130 BPM; listeners call his voice
+// nasal, with a melodic, pop-tinged sense for hooks.
+// =============================================================================================
+
+fn pz() -> Vec<Preset> {
+    const ARTIST: &str = "Pz'";
+    let mut out = Vec::new();
+
+    // ------------------------------------------------------------------ Havana
+    let mut s = base();
+    s.gate = GateS { enabled: true, threshold_db: -48.0, range_db: 12.0, attack_ms: 1.0, hold_ms: 50.0, release_ms: 150.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Major, retune_ms: 8.0, strength_pct: 90.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.eq.hpf_hz = 110.0;
+    s.eq.mud_hz = 300.0;
+    s.eq.mud_db = -3.0;
+    s.eq.mid_hz = 1300.0;
+    s.eq.mid_db = 1.5;
+    s.eq.mid_q = 1.2;
+    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -32.0, range_db: 7.0 };
+    s.comp1 = comp(-20.0, 5.0, 2.0, 70.0, 4.5, 100.0);
+    s.comp2 = comp(-22.0, 3.0, 15.0, 400.0, 2.0, 100.0);
+    s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 5.0, mix_pct: 45.0 };
+    s.tone = ToneS { enabled: true, low_hz: 160.0, low_db: 0.0, presence_hz: 3500.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 3.5 };
+    s.doubler = DoubleS { enabled: true, amount_pct: 18.0, width_pct: 70.0, delay_ms: 14.0, detune_cents: 7.0 };
+    s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 460.0, feedback_pct: 30.0, mix_pct: 14.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 4800.0, duck_pct: 65.0 };
+    s.reverb = ReverbS { enabled: true, size_pct: 60.0, decay_s: 2.2, predelay_ms: 35.0, damping_hz: 7000.0, hpf_hz: 350.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 35.0 };
+    s.limiter.drive_db = 2.0;
+    out.push(styled(
+        "Havana",
+        ARTIST,
+        "Havana (Neujahr 2026, prod. rue.de.sevres) lebt vom Kontrast: Der Beat ist verträumt – sanftes Piano, flatternder Synth, ein schräges Vocal-Sample –, Pz' liefert darüber geduldig und klar, jede Zeile schneidet sauber durch. Darum steht die Stimme vorn: Tuning in C-Dur (laut Tunebat, 130 BPM) mit 8 ms, etwas Mitten bei 1,3 kHz für den leicht nasalen Fokus, zwei Kompressoren und nur wenig Double. Das Verträumte kommt aus 1/4-Delay und Hall mit 35 ms Pre-Delay, die beim Rappen abtauchen. Auf einem anderen Beat: analysieren und auf „Tonart“ klicken. Mehr Snap: Tune auf 2–4 ms.",
+        s,
+    ));
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -577,7 +620,7 @@ mod tests {
                 assert!(p.spec.explanation.chars().count() < 700, "{} explanation too long", p.spec.name);
             }
         }
-        assert_eq!(names.len(), 10 + 7 + 3);
+        assert_eq!(names.len(), 10 + 7 + 3 + 1);
     }
 
     #[test]

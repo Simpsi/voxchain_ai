@@ -413,6 +413,7 @@ pub fn button_sized(ui: &mut Ui, text: &str, kind: Btn, enabled: bool, min_width
     let w = (galley.size().x + pad * 2.0).max(min_width);
     let size = vec2(w, h + key_depth(kind));
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let base = base_for(ui, rect.center());
     let r = if kind == Btn::Chip { h * 0.5 } else { 12.0f32.min(h * 0.36) };
     let painter = ui.painter();
@@ -487,6 +488,7 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, size
 pub fn icon_key(ui: &mut Ui, icon: Icon, kind: Btn, size: Vec2, round: bool, enabled: bool) -> Response {
     let full = size + vec2(0.0, key_depth(kind));
     let (rect, resp) = ui.allocate_exact_size(full, if enabled { Sense::click() } else { Sense::hover() });
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let base = base_for(ui, rect.center());
     let r = if round { size.y * 0.5 } else { 10.0 };
     let painter = ui.painter();
@@ -512,7 +514,7 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, h: f32) -> Opti
     let mut clicked = None;
     for (i, (o, w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(*w, h - 6.0));
-        let resp = ui.interact(r, ui.scope_id().with(("seg", o)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("seg", o)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if i == selected {
             gradient_rrect(&painter, r, 9.0, Color32::WHITE, rgb(0xDC, 0xD2, 0xF7));
             painter.text(r.center(), Align2::CENTER_CENTER, *o, font.clone(), DEEP);
@@ -588,6 +590,8 @@ pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, ena
     let (rect, resp) = ui.allocate_exact_size(vec2(w, d + 5.0 + label_h), Sense::click_and_drag());
     let id = resp.id;
     let steps = p.step_count();
+    // stepped knobs also react to a click; continuous ones are dragged up and down
+    let resp = resp.on_hover_and_drag_cursor(if steps.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::ResizeVertical });
     let norm = p.unmodulated_normalized_value();
     if resp.drag_started() {
         setter.begin_set_parameter(p);
@@ -608,12 +612,36 @@ pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, ena
     if resp.drag_stopped() {
         setter.end_set_parameter(p);
     }
+    let set_step = |step: usize, n: usize| {
+        setter.begin_set_parameter(p);
+        setter.set_parameter_normalized(p, step as f32 / n as f32);
+        setter.end_set_parameter(p);
+    };
     match steps {
-        Some(n) if resp.clicked() && n > 0 => {
+        // the second click of a double-click does not step again
+        Some(n) if n > 0 && resp.clicked() && !resp.double_clicked() => {
             let cur = (norm * n as f32).round() as usize;
-            setter.begin_set_parameter(p);
-            setter.set_parameter_normalized(p, ((cur + 1) % (n + 1)) as f32 / n as f32);
-            setter.end_set_parameter(p);
+            set_step((cur + 1) % (n + 1), n);
+        }
+        Some(n) if n > 0 && resp.hovered() => {
+            // wheel: one step per notch, collected so touchpads don't race through the list
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let key = id.with("wheel");
+                let acc = ui.data(|m| m.get_temp::<f32>(key)).unwrap_or(0.0) + scroll;
+                let cur = (norm * n as f32).round() as i32;
+                let (acc, next) = if acc >= 40.0 {
+                    (0.0, (cur + 1).min(n as i32))
+                } else if acc <= -40.0 {
+                    (0.0, (cur - 1).max(0))
+                } else {
+                    (acc, cur)
+                };
+                ui.data_mut(|m| m.insert_temp(key, acc));
+                if next != cur {
+                    set_step(next as usize, n);
+                }
+            }
         }
         None if resp.double_clicked() => {
             setter.begin_set_parameter(p);
@@ -657,6 +685,7 @@ pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, ena
 /// Recessed pill with an LED (module on/off, plugin bypass). The caller handles the click.
 pub fn led_toggle(ui: &mut Ui, on: bool, size: Vec2) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let base = base_for(ui, rect.center());
     led_pill(ui.painter(), rect, on, base, resp.hovered());
     resp

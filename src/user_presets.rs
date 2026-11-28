@@ -1,7 +1,7 @@
 //! The user's own presets: one JSON file per preset in `<config>/VoxChain/Presets`.
 //!
 //! A file is a normal chain (same JSON as the AI answer, so it can also be pasted with
-//! "Chain einfügen") plus, optionally, the plugins loaded in VoxChain's slots.
+//! "Antwort einfügen") plus, optionally, the plugins loaded in VoxChain's slots.
 
 use std::path::{Path, PathBuf};
 
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert!(!l[1].has_slots());
 
-        // a preset file is also a valid chain for "Chain einfügen"
+        // a preset file is also a valid chain for "Antwort einfügen"
         let text = std::fs::read_to_string(&l[1].file).unwrap();
         let pasted = crate::ai::parse_pasted_chain(&text, &crate::model::Settings::default()).unwrap();
         assert_eq!(pasted.settings, spec.settings);
