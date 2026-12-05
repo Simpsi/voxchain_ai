@@ -11,6 +11,7 @@ pub mod dynamics;
 pub mod mix;
 pub mod pitch;
 pub mod space;
+pub mod tune;
 pub mod util;
 
 use crate::model::{SatType, Settings, Slope};
@@ -18,7 +19,7 @@ use analyzer::Analyzer;
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter};
 use mix::MixAnalyzer;
-use pitch::Tuner;
+use tune::Tuner;
 use space::{Doubler, Ducker, Reverb, StereoDelay};
 use util::{db_to_gain, Smooth};
 
@@ -197,6 +198,7 @@ impl VoxDsp {
 
         self.tune_want = s.tune.enabled;
         self.tuner.set_params(s.tune.key.index(), s.tune.scale.index(), s.tune.retune_ms, s.tune.strength_pct / 100.0);
+        self.tuner.set_humanize(s.tune.humanize_pct / 100.0, s.tune.flex_pct / 100.0);
         self.tuner.set_shift(s.tune.pitch_semi, s.tune.formant_semi);
 
         self.en_eq.set(s.eq.enabled);
@@ -210,6 +212,7 @@ impl VoxDsp {
             mid_hz: s.eq.mid_hz,
             mid_db: s.eq.mid_db,
             mid_q: s.eq.mid_q,
+            analog: s.eq.analog_pct / 100.0,
         });
 
         self.en_ds.set(s.deesser.enabled);
@@ -239,6 +242,7 @@ impl VoxDsp {
             pres_q: s.tone.presence_q,
             air_hz: s.tone.air_hz,
             air_db: s.tone.air_db,
+            analog: s.tone.analog_pct / 100.0,
         });
 
         self.dbl_on = s.doubler.enabled;
@@ -308,6 +312,7 @@ impl VoxDsp {
         if let Some(r) = self.analyzer.finished.as_mut() {
             r.beat = self.mix.beat_result();
             r.fit = self.mix.fit_result();
+            r.sidechain_corr = self.mix.input_correlation();
         }
     }
 

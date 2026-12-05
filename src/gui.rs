@@ -78,9 +78,10 @@ const HELP: &[(&str, &[&str])] = &[
         "Beat verbinden (Sidechain)",
         &[
             "Beat und Vocals liegen auf eigenen Mixer-Tracks, VoxChain sitzt auf dem Vocal-Track.",
-            "Vocal-Track im Mixer anklicken, dann auf dem Beat-Track den Routing-Pfeil rechtsklicken und „Sidechain to this track“ wählen. Der Beat läuft normal weiter auf den Master.",
+            "Die Beat-Spur im Mixer anklicken, dann unten an der Vocal-Spur den kleinen Pfeil rechtsklicken und „Sidechain to this track“ wählen. Der Regler, der dort erscheint, bleibt auf 0 % – sonst läuft der Beat auch durch VoxChain. Auf den Master läuft der Beat normal weiter.",
             "In FLs Plugin-Fenster oben links aufs Zahnrad (nicht das ⚙ von VoxChain), dann Processing › Connections: bei „Beat (Sidechain)“ statt „--“ die 1 wählen.",
-            "Play drücken: Der Beat-Balken unten links muss sich bewegen.",
+            "Im selben Processing-Tab „Allow smart disable“ ausschalten. Sonst pausiert FL VoxChain, solange die Vocal-Spur still ist.",
+            "Play drücken: Der Beat-Balken unten links muss sich bewegen. Die Maus auf dem Balken zeigt, ob FL den Beat überhaupt schickt.",
         ],
     ),
     (
@@ -89,6 +90,24 @@ const HELP: &[(&str, &[&str])] = &[
             "Werks-Presets sind nach Sound benannt. Die Artist-Presets (Lucy Bedroque, che, Pz') sind eigene Annäherungen, keine Original-Settings.",
             "Eigene Presets: Preset-Display › „+ Aktuelle speichern…“. Mit „Plugin-Slots mitspeichern“ kommen deine geladenen VST3s samt Einstellungen mit (🔌). ✖ zweimal klicken = Löschen.",
             "Die Dateien liegen in %APPDATA%\\VoxChain\\Presets. Ihr Inhalt lässt sich auch mit „Antwort einfügen“ als Chain laden.",
+        ],
+    ),
+    (
+        "Tune (Autotune)",
+        &[
+            "Tonart und Skala vom Beat übernehmen (analysieren, dann auf „Tonart“ klicken). Chromatisch passt immer, snappt aber auf jeden Halbton.",
+            "Speed: wie schnell ein Ton auf die richtige Höhe gezogen wird. 0–5 ms = harter Robo-Snap, 8–25 ms = tight, ab 40 ms natürlich.",
+            "Humanize: gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato, kurze Töne snappen weiter. Gegen den „Roboter“ auf langen Tönen.",
+            "Flex: korrigiert nur, wenn du nah am Ton bist. Slides, Scoops und Bends bleiben natürlich. 0 % = klassisch, alles wird korrigiert.",
+            "Breites Vibrato: Auf gehaltenen Tönen erkennt Tune das Vibrato und bleibt auf dem Ton. Nur am Tonanfang kann es bei Speed 0 kurz zum Nachbarton springen; mit der Skala vom Beat passiert das kaum.",
+        ],
+    ),
+    (
+        "Analog (EQ, Tone & Air)",
+        &[
+            "Der Analog-Regler im EQ und in Tone & Air gibt Anhebungen Obertöne dazu, wie ein analoger EQ: Low-Shelf klingt wärmer und ist auch auf kleinen Boxen zu hören, Präsenz bekommt Biss, Air glänzt.",
+            "Nur angehobene Bänder bekommen Obertöne, Absenkungen bleiben sauber. Lautere Stellen färben etwas mehr, wie bei echter Hardware.",
+            "20–40 % = dezent, 50–70 % = deutlich bis dreckig. 0 % = sauberer, moderner EQ.",
         ],
     ),
     (
@@ -110,7 +129,7 @@ const HELP: &[(&str, &[&str])] = &[
     (
         "Latenz",
         &[
-            "Tune braucht ca. 40 ms Vorlauf. FL gleicht das beim Abspielen aus.",
+            "Tune braucht ca. 46 ms Vorlauf. FL gleicht das beim Abspielen aus.",
             "Beim Einsingen Tune ausschalten, sonst hörst du dich verzögert.",
         ],
     ),
@@ -658,11 +677,23 @@ impl VoxGui {
                     self.set_status("Nichts erkannt – Play drücken, während Vocals laufen.", StatusKind::Err);
                 }
                 (true, false) => {
-                    self.set_status(format!("✔ Vocals analysiert ({:.0} s), kein Beat am Sidechain", r.active_seconds), StatusKind::Ok);
+                    self.set_status(
+                        format!("✔ Vocals analysiert ({:.0} s), kein Beat am Sidechain – Maus auf den Beat-Balken zeigt, woran es liegt", r.active_seconds),
+                        StatusKind::Ok,
+                    );
                     self.params.ai.write().analysis = Some(r);
                 }
                 (false, true) => {
                     self.set_status("✔ Beat analysiert (ohne Gesang)", StatusKind::Ok);
+                    self.params.ai.write().analysis = Some(r);
+                }
+                (true, true) if r.sidechain_corr > 0.5 => {
+                    // a dry vocal and a beat are nearly independent; this much in common means a
+                    // routing mistake, and the vocal numbers then describe the mix
+                    self.set_status(
+                        "Vocal-Spur und Beat klingen fast gleich: Der Beat läuft wohl auch über die Vocal-Spur. Beat-Spur anwählen, Regler unter der Vocal-Spur auf 0 % (nur Sidechain).",
+                        StatusKind::Err,
+                    );
                     self.params.ai.write().analysis = Some(r);
                 }
                 (true, true) => {
@@ -1467,6 +1498,11 @@ impl VoxGui {
             let mr = Rect::from_min_size(pos2(x0 + k as f32 * 26.0, r.center().y - 58.0), vec2(10.0, 100.0));
             lcd_meter(&painter, mr, v);
             painter.text(pos2(mr.center().x, mr.bottom() + 11.0), Align2::CENTER_CENTER, label, bold(10.5), TEXT_FAINT);
+            if k == 2 {
+                // what actually arrives on the sidechain, so a broken FL routing can be told apart
+                let hover = Rect::from_min_max(pos2(mr.left() - 7.0, mr.top()), pos2(mr.right() + 9.0, mr.bottom() + 18.0));
+                ui.interact(hover, ui.scope_id().with("beat_meter"), Sense::hover()).on_hover_text(sidechain_tip(v));
+            }
         }
     }
 
@@ -2260,6 +2296,11 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             enum_select(ui, setter, &p.tune_scale, "Skala", 128.0, Some(&SCALE_NAMES));
             kn!(p.tune_speed, "Speed");
             kn!(p.tune_amount, "Amount");
+            ui.end_row();
+            knob(ui, setter, &p.tune_humanize, "Humanize", on, 46.0, KnobLabel::Always)
+                .on_hover_text("Gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato. Kurze Töne snappen weiter mit Speed.");
+            knob(ui, setter, &p.tune_flex, "Flex", on, 46.0, KnobLabel::Always)
+                .on_hover_text("Korrigiert nur, wenn die Stimme nah am Ton ist: Slides, Scoops und Bends bleiben natürlich.");
             kn!(p.tune_pitch, "Pitch");
             kn!(p.tune_formant, "Formant");
         }
@@ -2267,6 +2308,8 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.hpf, "Low Cut");
             enum_select(ui, setter, &p.hpf_slope, "Flanke", 104.0, None);
             kn!(p.lpf, "High Cut");
+            knob(ui, setter, &p.eq_analog, "Analog", on, 46.0, KnobLabel::Always)
+                .on_hover_text("Gibt angehobenen Bändern Obertöne wie ein analoger EQ. Absenkungen bleiben sauber.");
             ui.end_row();
             kn!(p.mud_freq, "Mud Freq");
             kn!(p.mud_gain, "Mud");
@@ -2309,6 +2352,8 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.pres_q, "Pres Q");
             kn!(p.air_freq, "Air Freq");
             kn!(p.air_gain, "Air");
+            knob(ui, setter, &p.tone_analog, "Analog", on, 46.0, KnobLabel::Always)
+                .on_hover_text("Gibt Anhebungen Obertöne wie ein analoger EQ: Low = Wärme, Präsenz = Biss, Air = Glanz. Absenkungen bleiben sauber.");
         }
         Module::Double => {
             kn!(p.dbl_amount, "Amount");
@@ -2350,12 +2395,12 @@ fn detail_width(m: Module) -> f32 {
     let row = |knobs: f32, extra: &[f32]| knobs * 72.0 + extra.iter().sum::<f32>() + (knobs + extra.len() as f32 - 1.0) * 4.0;
     let w = match m {
         Module::Gate => row(5.0, &[]),
-        Module::Tune => row(4.0, &[64.0, 128.0]),
+        Module::Tune => row(2.0, &[64.0, 128.0]),
         Module::Eq => row(6.0, &[]),
         Module::DeEss | Module::Limiter => row(3.0, &[]),
         Module::Fet | Module::Opto => row(6.0, &[]),
         Module::Sat => row(2.0, &[104.0]),
-        Module::Tone => row(7.0, &[]),
+        Module::Tone => row(8.0, &[]),
         Module::Double => row(4.0, &[]),
         Module::Delay => row(6.0, &[112.0, 76.0]),
         Module::Hall => row(8.0, &[]),
@@ -2404,6 +2449,18 @@ fn bool_cell(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, label: &str) {
         ui.add_space(8.0);
         ui.label(RichText::new(label).font(body(12.0)).color(TEXT_DIM));
     });
+}
+
+/// Tooltip for the beat meter: whether the host delivers the sidechain and whether a beat arrives.
+fn sidechain_tip(peak: f32) -> String {
+    const FIX: &str = "Im FL-Plugin-Fenster (Zahnrad oben links) › Processing: „Process inactive inputs and outputs“ einschalten.";
+    match nice_plug::VST3_SIDECHAIN_PROBE.load(Ordering::Relaxed) {
+        nice_plug::SIDECHAIN_UNKNOWN => "Beat am Sidechain-Eingang".to_string(),
+        nice_plug::SIDECHAIN_NOT_PASSED => format!("FL gibt den Sidechain-Eingang gerade nicht an VoxChain weiter. {FIX}"),
+        0 => format!("FL meldet den Sidechain-Eingang, schickt aber kein Audio. {FIX}"),
+        _ if peak > 0.001 => format!("Sidechain verbunden, der Beat kommt an ({:.0} dB).", nice_plug::util::gain_to_db(peak)).replace('-', "−"),
+        _ => "Sidechain verbunden, aber still. Beat-Spur anwählen, unten an der Vocal-Spur den Pfeil rechtsklicken › „Sidechain to this track“, dann unter Processing bei „Beat (Sidechain)“ die Nummer wählen.".to_string(),
+    }
 }
 
 /// "Knot Me · Lucy Bedroque Style" -> ("Knot Me", Some("Lucy Bedroque")).

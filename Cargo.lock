@@ -1695,8 +1695,6 @@ dependencies = [
 [[package]]
 name = "nice-plug"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f47be74bed3e8aa17bb055d4ff89af1fb016aa0d2756cd9b6c029a3743676a5"
 dependencies = [
  "anyhow",
  "anymap3",
@@ -3262,7 +3260,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxchain"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "atomic_float",
  "base64",

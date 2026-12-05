@@ -151,6 +151,10 @@ pub struct VoxParams {
     pub tune_formant: FloatParam,
     #[id = "tune_amt"]
     pub tune_amount: FloatParam,
+    #[id = "tune_hum"]
+    pub tune_humanize: FloatParam,
+    #[id = "tune_flex"]
+    pub tune_flex: FloatParam,
 
     #[id = "eq_on"]
     pub eq_on: BoolParam,
@@ -172,6 +176,8 @@ pub struct VoxParams {
     pub mid_gain: FloatParam,
     #[id = "mid_q"]
     pub mid_q: FloatParam,
+    #[id = "eq_ana"]
+    pub eq_analog: FloatParam,
 
     #[id = "ds_on"]
     pub ds_on: BoolParam,
@@ -237,6 +243,8 @@ pub struct VoxParams {
     pub air_freq: FloatParam,
     #[id = "air_g"]
     pub air_gain: FloatParam,
+    #[id = "tone_ana"]
+    pub tone_analog: FloatParam,
 
     #[id = "dbl_on"]
     pub dbl_on: BoolParam,
@@ -318,6 +326,8 @@ impl Default for VoxParams {
             tune_scale: EnumParam::new("Tune Scale", d.tune.scale),
             tune_speed: p_ms("Tune Speed", TUNE_SPEED),
             tune_amount: p_pct("Tune Amount", TUNE_AMOUNT, d.tune.strength_pct),
+            tune_humanize: p_pct("Tune Humanize", TUNE_HUMANIZE, d.tune.humanize_pct),
+            tune_flex: p_pct("Tune Flex", TUNE_FLEX, d.tune.flex_pct),
             tune_pitch: p_semi("Tune Pitch", TUNE_PITCH),
             tune_formant: p_semi("Tune Formant", TUNE_FORMANT),
 
@@ -331,6 +341,7 @@ impl Default for VoxParams {
             mid_freq: p_hz("Mid Freq", MID_F),
             mid_gain: p_db("Mid Gain", MID_G),
             mid_q: p_skew("Mid Q", BELL_Q, d.eq.mid_q, "", 2),
+            eq_analog: p_pct("EQ Analog", ANALOG, d.eq.analog_pct),
 
             ds_on: BoolParam::new("De-Esser On", d.deesser.enabled),
             ds_freq: p_hz("De-Ess Freq", DS_F),
@@ -366,6 +377,7 @@ impl Default for VoxParams {
             pres_q: p_skew("Presence Q", PRES_Q, d.tone.presence_q, "", 2),
             air_freq: p_hz("Air Freq", AIR_F),
             air_gain: p_db("Air Gain", AIR_G),
+            tone_analog: p_pct("Tone Analog", ANALOG, d.tone.analog_pct),
 
             dbl_on: BoolParam::new("Double On", d.doubler.enabled),
             dbl_amount: p_pct("Double Amount", DBL_AMOUNT, d.doubler.amount_pct),
@@ -446,6 +458,8 @@ param_map! {
     tune_amount => tune.strength_pct;
     tune_pitch => tune.pitch_semi;
     tune_formant => tune.formant_semi;
+    tune_humanize => tune.humanize_pct;
+    tune_flex => tune.flex_pct;
     eq_on => eq.enabled;
     hpf => eq.hpf_hz;
     hpf_slope => eq.hpf_slope;
@@ -456,6 +470,7 @@ param_map! {
     mid_freq => eq.mid_hz;
     mid_gain => eq.mid_db;
     mid_q => eq.mid_q;
+    eq_analog => eq.analog_pct;
     ds_on => deesser.enabled;
     ds_freq => deesser.freq_hz;
     ds_thresh => deesser.threshold_db;
@@ -486,6 +501,7 @@ param_map! {
     pres_q => tone.presence_q;
     air_freq => tone.air_hz;
     air_gain => tone.air_db;
+    tone_analog => tone.analog_pct;
     dbl_on => doubler.enabled;
     dbl_amount => doubler.amount_pct;
     dbl_width => doubler.width_pct;

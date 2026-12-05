@@ -95,6 +95,9 @@ pub struct VoxChain {
     job: ai::AiJob,
     /// per-block scratch for the staged chain (vocal in, mono, stereo, slot copies)
     scratch: Box<Scratch>,
+    /// test hook (VOXCHAIN_TEST_BEAT_THRU): add the sidechain to the output, so a host test can
+    /// check that the beat arrives through the VST3 interface
+    beat_thru: bool,
 }
 
 struct Scratch {
@@ -138,6 +141,7 @@ impl Default for VoxChain {
             scratch: Box::default(),
             last_meters: [i16::MIN; 12],
             repaint_wait: 0,
+            beat_thru: std::env::var_os("VOXCHAIN_TEST_BEAT_THRU").is_some(),
         }
     }
 }
@@ -178,14 +182,19 @@ impl Plugin for VoxChain {
             },
             ..AudioIOLayout::const_default()
         },
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(2),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
+        // VST3 hosts expect a fixed number of busses, so the sidechain stays in every layout
+        // (a layout without it let a host's main-only request drop the beat input)
         AudioIOLayout {
             main_input_channels: NonZeroU32::new(1),
             main_output_channels: NonZeroU32::new(2),
+            aux_input_ports: &[new_nonzero_u32(2)],
+            names: PortNames {
+                layout: Some("Mono + Beat Sidechain"),
+                main_input: Some("Vocal"),
+                main_output: Some("Output"),
+                aux_inputs: &["Beat (Sidechain)"],
+                aux_outputs: &[],
+            },
             ..AudioIOLayout::const_default()
         },
     ];
@@ -331,7 +340,11 @@ impl Plugin for VoxChain {
 
             // 4) limiter, output
             for k in 0..len {
-                let (ol, or) = dsp.stage_out(sc.l[k], sc.r[k], sc.vin[k], sc.beat[k]);
+                let (mut ol, mut or) = dsp.stage_out(sc.l[k], sc.r[k], sc.vin[k], sc.beat[k]);
+                if self.beat_thru {
+                    ol += sc.beat[k].0;
+                    or += sc.beat[k].1;
+                }
                 channels[0][start + k] = ol;
                 if n_ch > 1 {
                     channels[1][start + k] = or;
@@ -414,7 +427,10 @@ impl Plugin for VoxChain {
                 self.repaint.request_repaint();
             }
         }
-        ProcessStatus::Normal
+        // Ask the host to keep calling us while the vocal track is silent: the beat on the sidechain,
+        // the analysis, the meters and the delay/reverb tails all need it (FL Studio's "smart
+        // disable" would otherwise pause the plugin as soon as the vocal stops)
+        ProcessStatus::KeepAlive
     }
 }
 

@@ -80,7 +80,7 @@ fn factory() -> Vec<Preset> {
 
     // ------------------------------------------------------------------ Clean Pop Lead
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 25.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 25.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 40.0, flex_pct: 30.0 };
     s.eq.hpf_hz = 90.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -2.5;
@@ -88,18 +88,18 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-16.0, 4.0, 3.0, 80.0, 3.0, 100.0);
     s.comp2 = comp(-20.0, 3.0, 15.0, 400.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 4.0, mix_pct: 60.0 };
-    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 0.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.8, air_hz: 12000.0, air_db: 3.0 };
+    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 0.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.8, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 350.0, feedback_pct: 25.0, mix_pct: 10.0, pingpong: true, hpf_hz: 300.0, lpf_hz: 5000.0, duck_pct: 50.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 45.0, decay_s: 1.6, predelay_ms: 25.0, damping_hz: 7000.0, hpf_hz: 300.0, mix_pct: 12.0, width_pct: 100.0, duck_pct: 20.0 };
     out.push(preset(
         "Clean Pop Lead",
-        "Sauberer, polierter Lead: leichtes, natürliches Tuning, zwei Kompressoren hintereinander für eine stabile Lautstärke, etwas Präsenz und Air obendrauf. Delay und Hall sind dezent und weichen dem Gesang aus. Tipp: Stell bei Tune die Tonart deines Beats ein.",
+        "Sauberer, polierter Lead: leichtes, natürliches Tuning (Humanize und Flex lassen Vibrato und Slides durch), zwei Kompressoren hintereinander für eine stabile Lautstärke, etwas Präsenz und Air obendrauf. Delay und Hall sind dezent und weichen dem Gesang aus. Tipp: Stell bei Tune die Tonart deines Beats ein.",
         s,
     ));
 
     // ------------------------------------------------------------------ Trap Hard-Tune
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 100.0;
     s.eq.mud_hz = 280.0;
     s.eq.mud_db = -3.0;
@@ -107,7 +107,7 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-18.0, 8.0, 1.0, 60.0, 5.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 12.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 6.0, mix_pct: 70.0 };
-    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 0.0, presence_hz: 4000.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 4.0 };
+    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 0.0, presence_hz: 4000.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 4.0, analog_pct: 30.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 25.0, width_pct: 70.0, delay_ms: 15.0, detune_cents: 8.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::EighthDotted, time_ms: 300.0, feedback_pct: 30.0, mix_pct: 12.0, pingpong: true, hpf_hz: 350.0, lpf_hz: 5000.0, duck_pct: 60.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 35.0, decay_s: 1.2, predelay_ms: 20.0, damping_hz: 7000.0, hpf_hz: 300.0, mix_pct: 10.0, width_pct: 100.0, duck_pct: 20.0 };
@@ -120,7 +120,7 @@ fn factory() -> Vec<Preset> {
 
     // ------------------------------------------------------------------ Dreamy underground melodic
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 5.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 5.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 25.0, flex_pct: 10.0 };
     s.eq.hpf_hz = 110.0;
     s.eq.mud_hz = 320.0;
     s.eq.mud_db = -3.0;
@@ -131,31 +131,32 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-20.0, 6.0, 2.0, 90.0, 4.0, 100.0);
     s.comp2 = comp(-24.0, 3.0, 15.0, 500.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 5.0, mix_pct: 50.0 };
-    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.0, presence_hz: 3200.0, presence_db: 1.5, presence_q: 0.8, air_hz: 13000.0, air_db: 5.0 };
+    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.0, presence_hz: 3200.0, presence_db: 1.5, presence_q: 0.8, air_hz: 13000.0, air_db: 5.0, analog_pct: 35.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 40.0, width_pct: 90.0, delay_ms: 18.0, detune_cents: 10.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 400.0, feedback_pct: 40.0, mix_pct: 22.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 4500.0, duck_pct: 55.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 75.0, decay_s: 3.2, predelay_ms: 30.0, damping_hz: 6500.0, hpf_hz: 350.0, mix_pct: 24.0, width_pct: 100.0, duck_pct: 25.0 };
     s.limiter.drive_db = 1.0;
     out.push(preset(
         "Dreamy Melodic",
-        "Verträumter, melodischer Underground-Sound: schnelles Tuning, viel Air, breite Doubles und ein großer, weicher Hall mit 1/4-Ping-Pong-Delay, die beim Singen abtauchen und in den Pausen aufblühen. Tipp: Für noch mehr Engel-Vibe den Hall-Mix Richtung 30 % ziehen.",
+        "Verträumter, melodischer Underground-Sound: schnelles, weiches Tuning (lange Töne behalten ihr Vibrato), viel Air, breite Doubles und ein großer, weicher Hall mit 1/4-Ping-Pong-Delay, die beim Singen abtauchen und in den Pausen aufblühen. Tipp: Für noch mehr Engel-Vibe den Hall-Mix Richtung 30 % ziehen.",
         s,
     ));
 
     // ------------------------------------------------------------------ Rage / distorted
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 120.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -4.0;
     s.eq.mid_hz = 1800.0;
     s.eq.mid_db = 2.0;
+    s.eq.analog_pct = 50.0;
     s.eq.mid_q = 1.0;
     s.deesser = DeEssS { enabled: true, freq_hz: 6000.0, threshold_db: -30.0, range_db: 6.0 };
     s.comp1 = comp(-24.0, 12.0, 0.5, 50.0, 8.0, 100.0);
     s.comp2 = comp(-20.0, 4.0, 10.0, 200.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 16.0, mix_pct: 55.0 };
-    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 3000.0, presence_db: 3.0, presence_q: 0.9, air_hz: 10000.0, air_db: 2.0 };
+    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 3000.0, presence_db: 3.0, presence_q: 0.9, air_hz: 10000.0, air_db: 2.0, analog_pct: 40.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 30.0, width_pct: 80.0, delay_ms: 14.0, detune_cents: 9.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 35.0, mix_pct: 15.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 5000.0, duck_pct: 60.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 50.0, decay_s: 1.8, predelay_ms: 20.0, damping_hz: 6000.0, hpf_hz: 350.0, mix_pct: 12.0, width_pct: 100.0, duck_pct: 30.0 };
@@ -168,7 +169,7 @@ fn factory() -> Vec<Preset> {
 
     // ------------------------------------------------------------------ Smooth R&B
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 30.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 30.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 50.0, flex_pct: 40.0 };
     s.eq.hpf_hz = 80.0;
     s.eq.mud_hz = 250.0;
     s.eq.mud_db = -2.0;
@@ -176,26 +177,26 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-18.0, 4.0, 5.0, 120.0, 3.0, 100.0);
     s.comp2 = comp(-22.0, 2.5, 20.0, 600.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 4.0, mix_pct: 50.0 };
-    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 1.5, presence_hz: 3000.0, presence_db: 1.0, presence_q: 0.8, air_hz: 14000.0, air_db: 4.5 };
+    s.tone = ToneS { enabled: true, low_hz: 150.0, low_db: 1.5, presence_hz: 3000.0, presence_db: 1.0, presence_q: 0.8, air_hz: 14000.0, air_db: 4.5, analog_pct: 40.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 20.0, width_pct: 60.0, delay_ms: 16.0, detune_cents: 6.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 400.0, feedback_pct: 35.0, mix_pct: 14.0, pingpong: true, hpf_hz: 300.0, lpf_hz: 6000.0, duck_pct: 50.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 60.0, decay_s: 2.4, predelay_ms: 35.0, damping_hz: 8000.0, hpf_hz: 250.0, mix_pct: 18.0, width_pct: 100.0, duck_pct: 20.0 };
     out.push(preset(
         "Smooth R&B",
-        "Warm und seidig: natürliches Tuning mit 30 ms, sanfte Opto-Kompression, etwas mehr Bauch unten und viel glänzende Air oben. Großzügiger Hall mit Pre-Delay, damit die Wörter trotzdem klar bleiben.",
+        "Warm und seidig: natürliches Tuning mit 30 ms, bei dem Humanize und Flex Vibrato und Runs frei lassen, sanfte Opto-Kompression, etwas mehr Bauch unten und viel glänzende Air oben. Großzügiger Hall mit Pre-Delay, damit die Wörter trotzdem klar bleiben.",
         s,
     ));
 
     // ------------------------------------------------------------------ Ad-libs
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 160.0;
     s.eq.mud_hz = 350.0;
     s.eq.mud_db = -3.0;
     s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 8.0 };
     s.comp1 = comp(-20.0, 6.0, 2.0, 70.0, 4.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 8.0, mix_pct: 60.0 };
-    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0 };
+    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 60.0, width_pct: 100.0, delay_ms: 20.0, detune_cents: 14.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 30.0, mix_pct: 20.0, pingpong: true, hpf_hz: 500.0, lpf_hz: 5000.0, duck_pct: 30.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 40.0, decay_s: 1.5, predelay_ms: 15.0, damping_hz: 7000.0, hpf_hz: 400.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 10.0 };
@@ -207,7 +208,7 @@ fn factory() -> Vec<Preset> {
 
     // ------------------------------------------------------------------ Pitched-up digicore
     let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 4.0, formant_semi: 2.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 4.0, formant_semi: 2.0, humanize_pct: 0.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 140.0;
     s.eq.mud_hz = 320.0;
     s.eq.mud_db = -3.0;
@@ -215,7 +216,7 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-20.0, 6.0, 1.0, 60.0, 4.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 12.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 6.0, mix_pct: 55.0 };
-    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 4000.0, presence_db: 2.0, presence_q: 0.9, air_hz: 13000.0, air_db: 5.0 };
+    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 4000.0, presence_db: 2.0, presence_q: 0.9, air_hz: 13000.0, air_db: 5.0, analog_pct: 30.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 35.0, width_pct: 90.0, delay_ms: 16.0, detune_cents: 10.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::EighthDotted, time_ms: 300.0, feedback_pct: 30.0, mix_pct: 14.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 6000.0, duck_pct: 55.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 55.0, decay_s: 2.0, predelay_ms: 20.0, damping_hz: 7500.0, hpf_hz: 350.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 25.0 };
@@ -232,6 +233,7 @@ fn factory() -> Vec<Preset> {
     s.eq.lpf_hz = 3200.0;
     s.eq.mid_hz = 1500.0;
     s.eq.mid_db = 4.0;
+    s.eq.analog_pct = 70.0;
     s.eq.mid_q = 1.0;
     s.comp1 = comp(-20.0, 6.0, 3.0, 80.0, 4.0, 100.0);
     s.comp2 = comp(-20.0, 3.0, 10.0, 300.0, 1.0, 100.0);
@@ -253,7 +255,7 @@ fn factory() -> Vec<Preset> {
     s.comp1 = comp(-18.0, 6.0, 2.0, 60.0, 4.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 15.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 5.0, mix_pct: 60.0 };
-    s.tone = ToneS { enabled: true, low_hz: 120.0, low_db: 1.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 2.0 };
+    s.tone = ToneS { enabled: true, low_hz: 120.0, low_db: 1.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 2.0, analog_pct: 30.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 15.0, mix_pct: 6.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 5000.0, duck_pct: 70.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 25.0, decay_s: 0.9, predelay_ms: 15.0, damping_hz: 7000.0, hpf_hz: 300.0, mix_pct: 6.0, width_pct: 90.0, duck_pct: 30.0 };
     s.limiter.drive_db = 2.0;
@@ -278,7 +280,7 @@ fn factory() -> Vec<Preset> {
 fn vanille_base() -> Settings {
     let mut s = base();
     s.gate = GateS { enabled: true, threshold_db: -52.0, range_db: 10.0, attack_ms: 1.0, hold_ms: 60.0, release_ms: 220.0 };
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 8.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 8.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 20.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 120.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -3.0;
@@ -290,7 +292,7 @@ fn vanille_base() -> Settings {
     s.comp1 = comp(-20.0, 5.0, 2.5, 75.0, 4.0, 100.0);
     s.comp2 = comp(-24.0, 3.0, 15.0, 500.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 5.0, mix_pct: 45.0 };
-    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.5, presence_hz: 3200.0, presence_db: 1.5, presence_q: 0.8, air_hz: 12500.0, air_db: 5.5 };
+    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.5, presence_hz: 3200.0, presence_db: 1.5, presence_q: 0.8, air_hz: 12500.0, air_db: 5.5, analog_pct: 35.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 45.0, width_pct: 95.0, delay_ms: 20.0, detune_cents: 11.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 400.0, feedback_pct: 38.0, mix_pct: 20.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 5000.0, duck_pct: 55.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 78.0, decay_s: 3.4, predelay_ms: 30.0, damping_hz: 7500.0, hpf_hz: 350.0, mix_pct: 25.0, width_pct: 100.0, duck_pct: 25.0 };
@@ -307,7 +309,7 @@ fn vanille() -> Vec<Preset> {
         label: "Fête de la Vanille – EP-Sound".into(),
         spec: ChainSpec {
             name: format!("Fête de la Vanille · {ARTIST} Style"),
-            explanation: "Angelehnt an den Sound der ganzen EP, so wie er beschrieben wird: hell, luftig und ätherisch, die Vocals leicht „washed out“, mit vielen geschichteten Stimmen (oft mit Imogen Heap verglichen) und starkem, aber glattem Autotune. Die Chain: schnelles, weiches Tuning (8 ms), zwei Kompressoren, Tape-Wärme, viel Air ab 12,5 kHz, breite Doubles, 1/4-Ping-Pong und ein großer Hall, die beim Singen abtauchen. Für jeden Song gibt es darunter ein eigenes Preset. Tipp: Für echte Lucy-Harmonien zusätzlich Backings einsingen – der Doubler ersetzt keine gestapelten Stimmen.".into(),
+            explanation: "Angelehnt an den Sound der ganzen EP, so wie er beschrieben wird: hell, luftig und ätherisch, die Vocals leicht „washed out“, mit vielen geschichteten Stimmen (oft mit Imogen Heap verglichen) und starkem, aber glattem Autotune. Die Chain: schnelles, weiches Tuning (8 ms, Humanize 20 % für lange Töne), zwei Kompressoren, Tape-Wärme, viel Air ab 12,5 kHz, breite Doubles, 1/4-Ping-Pong und ein großer Hall, die beim Singen abtauchen. Für jeden Song gibt es darunter ein eigenes Preset. Tipp: Für echte Lucy-Harmonien zusätzlich Backings einsingen – der Doubler ersetzt keine gestapelten Stimmen.".into(),
             settings: vanille_base(),
             ..Default::default()
         },
@@ -392,13 +394,14 @@ fn vanille() -> Vec<Preset> {
     s.eq.mud_db = -3.5;
     s.eq.mid_hz = 1800.0;
     s.eq.mid_db = 1.5;
+    s.eq.analog_pct = 30.0;
     s.eq.mid_q = 1.0;
     s.deesser.threshold_db = -34.0;
     s.deesser.range_db = 8.0;
     s.comp1 = comp(-22.0, 8.0, 1.0, 50.0, 6.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 10.0, 250.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 8.0, mix_pct: 55.0 };
-    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.0, presence_hz: 3500.0, presence_db: 3.0, presence_q: 0.9, air_hz: 12000.0, air_db: 4.5 };
+    s.tone = ToneS { enabled: true, low_hz: 180.0, low_db: -1.0, presence_hz: 3500.0, presence_db: 3.0, presence_q: 0.9, air_hz: 12000.0, air_db: 4.5, analog_pct: 30.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 30.0, width_pct: 80.0, delay_ms: 15.0, detune_cents: 9.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 250.0, feedback_pct: 25.0, mix_pct: 12.0, pingpong: true, hpf_hz: 450.0, lpf_hz: 5000.0, duck_pct: 70.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 50.0, decay_s: 1.8, predelay_ms: 20.0, damping_hz: 7500.0, hpf_hz: 350.0, mix_pct: 13.0, width_pct: 100.0, duck_pct: 35.0 };
@@ -429,7 +432,7 @@ fn vanille() -> Vec<Preset> {
     out.push(styled(
         "Knot Me",
         ARTIST,
-        "Hier singt Lucy in einer tieferen Lage; Hörer beschreiben die Vocals als engelhaft, mit starkem Autotune, das gerade so nicht knackt. Darum mehr Körper als bei den anderen Lucy-Presets (Low-Cut erst bei 90 Hz, unten nichts abgesenkt) und schnelles Tuning mit 4 ms – knackt es bei dir zu sehr, auf 6–8 ms gehen. Breite Doubles, Dotted-1/4-Delay und ein großer Hall fürs Epische. Tipp: Im Breakdown duckt im Song der ganze Beat weg und nur die Stimme bleibt – das machst du im Beat-Kanal; hier an der Stelle den Delay-Mix hochziehen, damit die Echos die Lücke füllen.",
+        "Hier singt Lucy in einer tieferen Lage; Hörer beschreiben die Vocals als engelhaft, mit starkem Autotune, das gerade so nicht knackt. Darum mehr Körper als bei den anderen Lucy-Presets (Low-Cut erst bei 90 Hz, unten nichts abgesenkt) und schnelles Tuning mit 4 ms – knackt es bei dir zu sehr, Humanize hochdrehen oder auf 6–8 ms gehen. Breite Doubles, Dotted-1/4-Delay und ein großer Hall fürs Epische. Tipp: Im Breakdown duckt im Song der ganze Beat weg und nur die Stimme bleibt – das machst du im Beat-Kanal; hier an der Stelle den Delay-Mix hochziehen, damit die Echos die Lücke füllen.",
         s,
     ));
 
@@ -439,7 +442,7 @@ fn vanille() -> Vec<Preset> {
     s.comp1 = comp(-18.0, 4.0, 4.0, 90.0, 3.5, 100.0);
     s.comp2 = comp(-24.0, 3.0, 20.0, 600.0, 2.5, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 4.0, mix_pct: 40.0 };
-    s.tone = ToneS { enabled: true, low_hz: 160.0, low_db: 0.5, presence_hz: 3000.0, presence_db: 1.5, presence_q: 0.8, air_hz: 14000.0, air_db: 4.5 };
+    s.tone = ToneS { enabled: true, low_hz: 160.0, low_db: 0.5, presence_hz: 3000.0, presence_db: 1.5, presence_q: 0.8, air_hz: 14000.0, air_db: 4.5, analog_pct: 40.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 35.0, width_pct: 85.0, delay_ms: 18.0, detune_cents: 8.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 400.0, feedback_pct: 35.0, mix_pct: 18.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 5500.0, duck_pct: 55.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 70.0, decay_s: 3.0, predelay_ms: 40.0, damping_hz: 8000.0, hpf_hz: 300.0, mix_pct: 22.0, width_pct: 100.0, duck_pct: 25.0 };
@@ -466,19 +469,20 @@ fn vanille() -> Vec<Preset> {
 fn che_base() -> Settings {
     let mut s = base();
     s.gate = GateS { enabled: true, threshold_db: -46.0, range_db: 20.0, attack_ms: 0.5, hold_ms: 40.0, release_ms: 120.0 };
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0 };
     s.eq.hpf_hz = 150.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -4.0;
     s.eq.mud_q = 1.0;
     s.eq.mid_hz = 1900.0;
     s.eq.mid_db = 2.5;
+    s.eq.analog_pct = 50.0;
     s.eq.mid_q = 1.0;
     s.deesser = DeEssS { enabled: true, freq_hz: 6500.0, threshold_db: -30.0, range_db: 8.0 };
     s.comp1 = comp(-26.0, 12.0, 0.5, 40.0, 9.0, 100.0);
     s.comp2 = comp(-20.0, 4.0, 5.0, 150.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 18.0, mix_pct: 55.0 };
-    s.tone = ToneS { enabled: true, low_hz: 220.0, low_db: -3.0, presence_hz: 3000.0, presence_db: 3.5, presence_q: 0.9, air_hz: 10000.0, air_db: 2.5 };
+    s.tone = ToneS { enabled: true, low_hz: 220.0, low_db: -3.0, presence_hz: 3000.0, presence_db: 3.5, presence_q: 0.9, air_hz: 10000.0, air_db: 2.5, analog_pct: 40.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 28.0, width_pct: 75.0, delay_ms: 13.0, detune_cents: 9.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 30.0, mix_pct: 12.0, pingpong: true, hpf_hz: 450.0, lpf_hz: 5500.0, duck_pct: 65.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 45.0, decay_s: 1.4, predelay_ms: 15.0, damping_hz: 6500.0, hpf_hz: 400.0, mix_pct: 9.0, width_pct: 100.0, duck_pct: 40.0 };
@@ -493,6 +497,7 @@ fn che() -> Vec<Preset> {
     // ------------------------------------------------------------------ MARCELINE
     let mut s = che_base();
     s.eq.mid_db = 2.0;
+    s.eq.analog_pct = 50.0;
     s.comp1 = comp(-24.0, 10.0, 0.8, 50.0, 8.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 12.0, mix_pct: 35.0 };
     s.tone.presence_hz = 3200.0;
@@ -538,10 +543,11 @@ fn che() -> Vec<Preset> {
     s.eq.mud_db = -3.0;
     s.eq.mid_hz = 1600.0;
     s.eq.mid_db = 1.5;
+    s.eq.analog_pct = 30.0;
     s.comp1 = comp(-22.0, 8.0, 1.0, 50.0, 7.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 10.0, 250.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 12.0, mix_pct: 30.0 };
-    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 3200.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 5.0 };
+    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -2.0, presence_hz: 3200.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 5.0, analog_pct: 35.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 35.0, width_pct: 90.0, delay_ms: 16.0, detune_cents: 10.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::EighthDotted, time_ms: 330.0, feedback_pct: 35.0, mix_pct: 18.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 6000.0, duck_pct: 55.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 60.0, decay_s: 2.2, predelay_ms: 25.0, damping_hz: 8000.0, hpf_hz: 350.0, mix_pct: 16.0, width_pct: 100.0, duck_pct: 30.0 };
@@ -572,18 +578,19 @@ fn pz() -> Vec<Preset> {
     // ------------------------------------------------------------------ Havana
     let mut s = base();
     s.gate = GateS { enabled: true, threshold_db: -48.0, range_db: 12.0, attack_ms: 1.0, hold_ms: 50.0, release_ms: 150.0 };
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Major, retune_ms: 8.0, strength_pct: 90.0, pitch_semi: 0.0, formant_semi: 0.0 };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Major, retune_ms: 8.0, strength_pct: 90.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 20.0, flex_pct: 10.0 };
     s.eq.hpf_hz = 110.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -3.0;
     s.eq.mid_hz = 1300.0;
     s.eq.mid_db = 1.5;
+    s.eq.analog_pct = 30.0;
     s.eq.mid_q = 1.2;
     s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -32.0, range_db: 7.0 };
     s.comp1 = comp(-20.0, 5.0, 2.0, 70.0, 4.5, 100.0);
     s.comp2 = comp(-22.0, 3.0, 15.0, 400.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 5.0, mix_pct: 45.0 };
-    s.tone = ToneS { enabled: true, low_hz: 160.0, low_db: 0.0, presence_hz: 3500.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 3.5 };
+    s.tone = ToneS { enabled: true, low_hz: 160.0, low_db: 0.0, presence_hz: 3500.0, presence_db: 2.5, presence_q: 0.9, air_hz: 12000.0, air_db: 3.5, analog_pct: 30.0 };
     s.doubler = DoubleS { enabled: true, amount_pct: 18.0, width_pct: 70.0, delay_ms: 14.0, detune_cents: 7.0 };
     s.delay = DelayS { enabled: true, sync: DelaySync::Quarter, time_ms: 460.0, feedback_pct: 30.0, mix_pct: 14.0, pingpong: true, hpf_hz: 400.0, lpf_hz: 4800.0, duck_pct: 65.0 };
     s.reverb = ReverbS { enabled: true, size_pct: 60.0, decay_s: 2.2, predelay_ms: 35.0, damping_hz: 7000.0, hpf_hz: 350.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 35.0 };
@@ -591,7 +598,7 @@ fn pz() -> Vec<Preset> {
     out.push(styled(
         "Havana",
         ARTIST,
-        "Havana (Neujahr 2026, prod. rue.de.sevres) lebt vom Kontrast: Der Beat ist verträumt – sanftes Piano, flatternder Synth, ein schräges Vocal-Sample –, Pz' liefert darüber geduldig und klar, jede Zeile schneidet sauber durch. Darum steht die Stimme vorn: Tuning in C-Dur (laut Tunebat, 130 BPM) mit 8 ms, etwas Mitten bei 1,3 kHz für den leicht nasalen Fokus, zwei Kompressoren und nur wenig Double. Das Verträumte kommt aus 1/4-Delay und Hall mit 35 ms Pre-Delay, die beim Rappen abtauchen. Auf einem anderen Beat: analysieren und auf „Tonart“ klicken. Mehr Snap: Tune auf 2–4 ms.",
+        "Havana (Neujahr 2026, prod. rue.de.sevres) lebt vom Kontrast: Der Beat ist verträumt – sanftes Piano, flatternder Synth, ein schräges Vocal-Sample –, Pz' liefert darüber geduldig und klar, jede Zeile schneidet sauber durch. Darum steht die Stimme vorn: Tuning in C-Dur (laut Tunebat, 130 BPM) mit 8 ms, etwas Mitten bei 1,3 kHz für den leicht nasalen Fokus, zwei Kompressoren und nur wenig Double. Das Verträumte kommt aus 1/4-Delay und Hall mit 35 ms Pre-Delay, die beim Rappen abtauchen. Auf einem anderen Beat: analysieren und auf „Tonart“ klicken. Mehr Snap: Tune auf 2–4 ms und Humanize auf 0.",
         s,
     ));
 

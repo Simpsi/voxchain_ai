@@ -1,6 +1,6 @@
 [package]
 name = "voxchain"
-version = "1.2.1"
+version = "1.3.0"
 edition = "2021"
 description = "KI-Vocal-Rack für FL Studio (VST3)"
 repository = "https://github.com/Simpsi/voxchain_ai"
@@ -45,3 +45,7 @@ standalone = ["nice-plug/standalone"]
 name = "voxchain_standalone"
 path = "src/bin/standalone.rs"
 required-features = ["standalone"]
+
+# nice-plug with a fix for reading the VST3 sidechain bus (see vendor/nice-plug/VOXCHAIN-PATCH.md)
+[patch.crates-io]
+nice-plug = { path = "vendor/nice-plug" }

@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.2.1-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.3-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.2.1-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.3-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -31,13 +31,13 @@ Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*
 | Modul | Was es macht |
 |---|---|
 | **Gate** | macht Rauschen und Atmer zwischen den Phrasen leiser |
-| **Tune** | Echtzeit-Autotune mit Key, Scale und Retune-Speed bis zum harten Robo-Snap · **Pitch** ±12 Halbtöne · **Formant** ±5 |
-| **EQ** | Low-Cut (12/24 dB), Mud-Cut, Mitten-Band, High-Cut |
+| **Tune** | Echtzeit-Autotune nach dem Vorbild von Auto-Tune Pro: Key, Scale, Speed bis zum harten Robo-Snap · **Humanize** und **Flex** für natürliche lange Töne und Slides · **Pitch** ±12 Halbtöne · **Formant** ±5 |
+| **EQ** | Low-Cut (12/24 dB), Mud-Cut, Mitten-Band, High-Cut · **Analog**: Obertöne auf Anhebungen |
 | **De-Esser** | zähmt S- und Zischlaute |
 | **Comp 1 · FET** | schnell, fängt Spitzen ab |
 | **Comp 2 · Opto** | weich, macht die Lautstärke gleichmäßig |
 | **Sättigung** | Warm, Tape oder Crunch, parallel mischbar |
-| **Tone & Air** | Bauch, Präsenz und Glanz |
+| **Tone & Air** | Bauch, Präsenz und Glanz · **Analog**: Obertöne wie ein analoger EQ |
 | **Double** | breite, leicht verstimmte Doppelung |
 | **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus |
 | **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg |
@@ -58,7 +58,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.2.1-Windows.zip](release/VoxChain-AI-1.2.1-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.3-Windows.zip](release/VoxChain-AI-1.3-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -103,10 +103,11 @@ Im API-Modus wählst du unter ⚙ das Modell (Sonnet 5.5, Opus 5.5 oder Haiku 5.
 Damit VoxChain deinen Beat hört, einmal pro Projekt:
 
 1. Beat und Vocals auf eigene Mixer-Tracks, VoxChain sitzt auf dem Vocal-Track.
-2. Vocal-Track im Mixer anklicken.
-3. Auf dem Beat-Track den Routing-Pfeil rechtsklicken → **Sidechain to this track**. Der Beat läuft normal weiter auf den Master.
+2. Die **Beat-Spur** im Mixer anklicken.
+3. Unten an der **Vocal-Spur** den kleinen Pfeil rechtsklicken → **Sidechain to this track**. Der Regler, der dort erscheint, bleibt auf **0 %** – sonst läuft der Beat auch durch VoxChain. Auf den Master läuft der Beat normal weiter.
 4. In FLs Plugin-Fenster oben links aufs Zahnrad (nicht das ⚙ von VoxChain) → *Processing* → *Connections* → bei **Beat (Sidechain)** die **1** wählen.
-5. Play drücken: Der **Beat**-Balken unten links im Plugin muss sich bewegen.
+5. Im selben Tab unter *Options* **Allow smart disable** ausschalten. Sonst pausiert FL das Plugin, solange die Vocal-Spur still ist.
+6. Play drücken: Der **Beat**-Balken unten links im Plugin muss sich bewegen. Fährst du mit der Maus darüber, steht dort, ob FL den Beat überhaupt an VoxChain schickt.
 
 Danach unten rechts **Analysieren** drücken und den Song abspielen (bis 30 s). Das Display darunter zeigt drei Werte, ein Klick auf eine Zeile wendet sie an:
 
@@ -152,21 +153,32 @@ flowchart TD
 
 Die Stimme läuft bis zum Mid-Slot mono, ab Double, Delay und Hall stereo.
 
+## Tune und Analog-EQ
+
+**Tune** misst die Tonhöhe alle 5 ms und weiß bei jedem Wert, zu welcher Stelle im Audio er gehört. Die Korrektur trifft dadurch genau den Ton, auf dem sie gemessen wurde, statt hinterherzulaufen. Bei reiner Korrektur liest Tune die Stimme einfach etwas schneller oder langsamer (Varispeed, wie die klassischen Hardware-Tuner) – keine Körnung, kein Phasing, keine Klicks. Nur Pitch und Formant laufen über PSOLA, das die Formanten hält.
+
+- **Speed** – wie schnell ein Ton auf die richtige Höhe gezogen wird (0 ms = Robo-Snap)
+- **Humanize** – gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato, kurze Töne snappen weiter
+- **Flex** – korrigiert nur nahe am Ton, Slides, Scoops und Bends bleiben frei
+- Breites Vibrato auf gehaltenen Tönen wird erkannt und springt nicht mehr zum Nachbarton
+
+**Analog** im EQ und in Tone & Air gibt Anhebungen Obertöne dazu, wie die Röhren- oder Übertragerstufe eines analogen EQs: Was ein Band anhebt, bekommt 2. und 3. Harmonische (lautere Stellen etwas mehr), nur was über dem Band liegt, wird beigemischt. Air funktioniert wie ein Exciter aus der Oktave darunter, damit nichts über die Nyquist-Grenze rutscht. Absenkungen bleiben sauber.
+
 ## Performance
 
 Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-Kern-Cloud-VM):
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an | ≈ 0,73 µs pro Sample · **3,5 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 0,96 µs pro Sample · 4,6 % |
-| Teuerste Module | Hall ≈ 0,22 µs · Tune ≈ 0,15 µs pro Sample |
-| Langsamster Block (99,9 %) | ≈ 90 µs von 1333 µs Zeitbudget |
+| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,77 µs pro Sample · **3,7 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 0,92 µs pro Sample · 4,4 % |
+| Teuerste Module | Hall ≈ 0,25 µs · Tune ≈ 0,10 µs (mit Pitch/Formant ≈ 0,16 µs) pro Sample |
+| Langsamster Block (99,9 %) | ≈ 80 µs (mit Analyse ≈ 140 µs) von 1333 µs Zeitbudget |
 | Speicher-Allokationen im Audio-Thread | **0** |
 | Live-Spektrum | < 1 ns pro Sample im Audio-Thread · ≈ 20 µs pro Bild in der Oberfläche |
 | Oberfläche | ≈ 0,4–0,8 ms pro Bild · im Leerlauf ≈ 4 Bilder/s statt 30 |
 
-Ausgeschaltete Module kosten praktisch nichts. Tune braucht ca. 40 ms Vorlauf, den FL beim Abspielen automatisch ausgleicht.
+Ausgeschaltete Module kosten praktisch nichts. Tune braucht ca. 46 ms Vorlauf, den FL beim Abspielen automatisch ausgleicht.
 
 ## Selbst bauen
 
@@ -202,10 +214,11 @@ src/
 ├── user_presets.rs    eigene Presets (JSON)
 ├── spectrum.rs        Live-Spektrum Stimme vs. Beat
 ├── plugins.rs         „Meine Plugins“ (FL-Plugin-Datenbank)
-├── dsp/               Gate, Tune (YIN + PSOLA), EQ, Dynamik, Sättigung, Raum, Analyse
+├── dsp/               Gate, Tune (YIN, Varispeed + PSOLA), EQ mit Analog-Obertönen, Dynamik, Sättigung, Raum, Analyse
 ├── host/              VST3-Hosting für die Plugin-Slots
 └── bin/standalone.rs  Oberfläche ohne DAW testen
 examples/perf.rs       Performance-Bericht
+examples/*_render.rs   Tune bzw. ganze Chain offline auf eine Datei rechnen (Hörtests)
 tests/hosting.rs       lädt ein echtes VST3 und schickt Audio durch
 packaging/             LIESMICH für die Release-ZIP
 scripts/               Windows-Build von Linux aus
@@ -222,7 +235,7 @@ scripts/               Windows-Build von Linux aus
 
 ## Credits & Lizenzen
 
-- Gebaut mit [nice-plug](https://crates.io/crates/nice-plug) (Plugin-Framework), [egui](https://github.com/emilk/egui) (Oberfläche), [realfft](https://crates.io/crates/realfft), [vst3](https://crates.io/crates/vst3), [ureq](https://crates.io/crates/ureq), [serde](https://serde.rs) und weiteren Open-Source-Bibliotheken.
+- Gebaut mit [nice-plug](https://crates.io/crates/nice-plug) (Plugin-Framework, mit einem kleinen Fix für den VST3-Sidechain in [`vendor/nice-plug`](vendor/nice-plug/VOXCHAIN-PATCH.md)), [egui](https://github.com/emilk/egui) (Oberfläche), [realfft](https://crates.io/crates/realfft), [vst3](https://crates.io/crates/vst3), [ureq](https://crates.io/crates/ureq), [serde](https://serde.rs) und weiteren Open-Source-Bibliotheken.
 - Schriften **Chakra Petch** (The Chakra Petch Project Authors) und **VT323** (The VT323 Project Authors), SIL Open Font License 1.1 ([`assets/OFL-ChakraPetch.txt`](assets/OFL-ChakraPetch.txt), [`assets/OFL-VT323.txt`](assets/OFL-VT323.txt)).
 - Die KI-Funktionen nutzen **Claude** von Anthropic.
 - VoxChain AI © 2026 Simpsi. Alle Rechte vorbehalten – der Code ist zum Anschauen da, eine Open-Source-Lizenz gibt es nicht.

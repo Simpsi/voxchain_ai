@@ -138,3 +138,45 @@ fn host_a_real_vst3() {
     slots.unload(2);
     assert!(!slots.view(2).used);
 }
+
+/// The beat on VoxChain's sidechain bus reaches the plugin through the VST3 interface, and a host
+/// that passes the main input alone gets no beat (and no read past its bus array).
+#[test]
+fn sidechain_reaches_voxchain() {
+    let Some(path) = bundle() else {
+        eprintln!("VOXCHAIN_TEST_VST3 not set, skipping");
+        return;
+    };
+    // read when the plugin object is created: the sidechain is mixed into the output
+    std::env::set_var("VOXCHAIN_TEST_BEAT_THRU", "1");
+    let inst = Arc::new(Instance::create(&path, None, None).expect("create"));
+    std::env::remove_var("VOXCHAIN_TEST_BEAT_THRU");
+    eprintln!("buses: in {:?} out {:?}", inst.in_buses, inst.out_buses);
+    assert_eq!(inst.in_buses, vec![2, 2], "vocal + beat sidechain");
+    inst.activate(48000.0, 64).expect("activate");
+    let mut p = Processor::new(inst.clone(), 64);
+    let t = transport();
+
+    // silent vocal, 100 Hz beat at -12 dBFS peak on the sidechain
+    let run_beat = |p: &mut Processor, blocks: usize| -> f32 {
+        let mut out = Vec::new();
+        for b in 0..blocks {
+            let beat: Vec<f32> =
+                (0..64).map(|k| 0.25 * (2.0 * std::f32::consts::PI * 100.0 * (b * 64 + k) as f32 / 48000.0).sin()).collect();
+            p.set_sidechain(&beat, &beat);
+            let mut l = [0.0f32; 64];
+            let mut r = [0.0f32; 64];
+            p.process(&mut l, &mut r, &t, 0);
+            out.extend_from_slice(&l);
+        }
+        rms(&out[out.len() / 2..])
+    };
+    let with_beat = run_beat(&mut p, 400);
+    eprintln!("sidechain passed: output rms {with_beat:.4} (beat rms 0.1768)");
+    assert!(with_beat > 0.1, "the beat should arrive in VoxChain");
+
+    p.set_main_input_only(true);
+    let without = run_beat(&mut p, 400);
+    eprintln!("main input only: output rms {without:.5}");
+    assert!(without < 0.01, "no sidechain bus, no beat");
+}

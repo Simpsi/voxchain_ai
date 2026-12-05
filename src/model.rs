@@ -158,6 +158,12 @@ pub struct TuneS {
     /// formant shift in semitones (+ = smaller, brighter voice; - = bigger, darker)
     #[serde(default)]
     pub formant_semi: f32,
+    /// held notes are retuned more slowly, so they keep their natural movement (0..100 %)
+    #[serde(default)]
+    pub humanize_pct: f32,
+    /// only correct when the voice is near the note: slides and bends stay free (0..100 %)
+    #[serde(default)]
+    pub flex_pct: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +178,9 @@ pub struct EqS {
     pub mid_hz: f32,
     pub mid_db: f32,
     pub mid_q: f32,
+    /// harmonics on boosting bells, like an analog EQ (0..100 %)
+    #[serde(default)]
+    pub analog_pct: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,6 +220,9 @@ pub struct ToneS {
     pub presence_q: f32,
     pub air_hz: f32,
     pub air_db: f32,
+    /// harmonics on boosts, like an analog EQ (0..100 %)
+    #[serde(default)]
+    pub analog_pct: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -411,6 +423,8 @@ pub mod ranges {
     pub const TUNE_AMOUNT: R = r(0.0, 100.0, 100.0);
     pub const TUNE_PITCH: R = r(-12.0, 12.0, 0.0);
     pub const TUNE_FORMANT: R = r(-5.0, 5.0, 0.0);
+    pub const TUNE_HUMANIZE: R = r(0.0, 100.0, 0.0);
+    pub const TUNE_FLEX: R = r(0.0, 100.0, 0.0);
 
     pub const HPF: R = r(20.0, 800.0, 80.0);
     pub const LPF: R = r(2000.0, 20000.0, 20000.0);
@@ -419,6 +433,7 @@ pub mod ranges {
     pub const BELL_Q: R = r(0.3, 5.0, 1.2);
     pub const MID_F: R = r(500.0, 5000.0, 1200.0);
     pub const MID_G: R = r(-15.0, 6.0, 0.0);
+    pub const ANALOG: R = r(0.0, 100.0, 0.0);
 
     pub const DS_F: R = r(3000.0, 12000.0, 6500.0);
     pub const DS_THRESH: R = r(-60.0, 0.0, -32.0);
@@ -502,6 +517,8 @@ impl Default for Settings {
                 strength_pct: TUNE_AMOUNT.def,
                 pitch_semi: TUNE_PITCH.def,
                 formant_semi: TUNE_FORMANT.def,
+                humanize_pct: TUNE_HUMANIZE.def,
+                flex_pct: TUNE_FLEX.def,
             },
             eq: EqS {
                 enabled: true,
@@ -514,6 +531,7 @@ impl Default for Settings {
                 mid_hz: MID_F.def,
                 mid_db: 0.0,
                 mid_q: 1.5,
+                analog_pct: ANALOG.def,
             },
             deesser: DeEssS {
                 enabled: false,
@@ -554,6 +572,7 @@ impl Default for Settings {
                 presence_q: PRES_Q.def,
                 air_hz: AIR_F.def,
                 air_db: 0.0,
+                analog_pct: ANALOG.def,
             },
             doubler: DoubleS {
                 enabled: false,
@@ -611,6 +630,8 @@ impl Settings {
         s.tune.strength_pct = TUNE_AMOUNT.clamp(s.tune.strength_pct);
         s.tune.pitch_semi = TUNE_PITCH.clamp(s.tune.pitch_semi);
         s.tune.formant_semi = TUNE_FORMANT.clamp(s.tune.formant_semi);
+        s.tune.humanize_pct = TUNE_HUMANIZE.clamp(s.tune.humanize_pct);
+        s.tune.flex_pct = TUNE_FLEX.clamp(s.tune.flex_pct);
         s.eq.hpf_hz = HPF.clamp(s.eq.hpf_hz);
         s.eq.lpf_hz = LPF.clamp(s.eq.lpf_hz);
         s.eq.mud_hz = MUD_F.clamp(s.eq.mud_hz);
@@ -619,6 +640,7 @@ impl Settings {
         s.eq.mid_hz = MID_F.clamp(s.eq.mid_hz);
         s.eq.mid_db = MID_G.clamp(s.eq.mid_db);
         s.eq.mid_q = BELL_Q.clamp(s.eq.mid_q);
+        s.eq.analog_pct = ANALOG.clamp(s.eq.analog_pct);
         s.deesser.freq_hz = DS_F.clamp(s.deesser.freq_hz);
         s.deesser.threshold_db = DS_THRESH.clamp(s.deesser.threshold_db);
         s.deesser.range_db = DS_RANGE.clamp(s.deesser.range_db);
@@ -642,6 +664,7 @@ impl Settings {
         s.tone.presence_q = PRES_Q.clamp(s.tone.presence_q);
         s.tone.air_hz = AIR_F.clamp(s.tone.air_hz);
         s.tone.air_db = AIR_G.clamp(s.tone.air_db);
+        s.tone.analog_pct = ANALOG.clamp(s.tone.analog_pct);
         s.doubler.amount_pct = DBL_AMOUNT.clamp(s.doubler.amount_pct);
         s.doubler.width_pct = DBL_WIDTH.clamp(s.doubler.width_pct);
         s.doubler.delay_ms = DBL_DELAY.clamp(s.doubler.delay_ms);

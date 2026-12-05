@@ -205,6 +205,11 @@ impl MixAnalyzer {
         self.active = false;
     }
 
+    /// Correlation of the vocal input with the sidechain over the whole analysis (0 = independent).
+    pub fn input_correlation(&self) -> f32 {
+        (self.corr_vb / (self.corr_vv * self.corr_bb).sqrt().max(1e-20)) as f32
+    }
+
     pub fn beat_seconds(&self) -> f32 {
         self.beat_n as f32 / self.sr
     }
@@ -328,9 +333,10 @@ impl MixAnalyzer {
         if secs < 2.0 {
             return None;
         }
-        // an unconnected sidechain that just mirrors the vocal input is not a beat
-        let corr = self.corr_vb / (self.corr_vv * self.corr_bb).sqrt().max(1e-20);
-        if corr > 0.95 {
+        // An unconnected sidechain that just mirrors the vocal input is not a beat. Only a copy
+        // counts: a vocal track that also carries the beat (a bounce, heavy bleed) correlates
+        // with the real beat at 0.9–0.97, and that beat must still be analysed.
+        if self.input_correlation() > 0.998 {
             return None;
         }
         let rms = (self.beat_sq / self.beat_n as f64).sqrt() as f32;
@@ -433,6 +439,8 @@ mod tests {
             m.push(v, v, b);
         }
         let r = m.beat_result().expect("no beat result");
+        // a separate vocal and beat have little in common: no routing warning
+        assert!(m.input_correlation().abs() < 0.2, "corr {}", m.input_correlation());
         assert_eq!(r.key_root, Some(9), "key {:?}", r.key);
         assert_eq!(r.key_minor, Some(true), "key {:?}", r.key);
         assert!(r.rms_db < -5.0 && r.rms_db > -40.0, "rms {}", r.rms_db);
@@ -447,6 +455,25 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(max_band, 3);
+    }
+
+    #[test]
+    fn beat_also_on_the_vocal_track_is_still_a_beat() {
+        // the "vocal" track is a bounce: the same beat plus a voice 10 dB below it
+        let sr = 44100.0;
+        let mut m = MixAnalyzer::new(sr);
+        m.start(0.0);
+        let beat = synth_beat(sr, 8.0);
+        let beat_rms = (beat.iter().map(|b| b * b).sum::<f32>() / beat.len() as f32).sqrt();
+        for (i, &b) in beat.iter().enumerate() {
+            let voice = beat_rms * 0.316 * 1.414 * (TAU * 300.0 * i as f32 / sr).sin();
+            m.push(b + voice, b + voice, b);
+        }
+        let corr = m.input_correlation();
+        assert!(corr > 0.95, "test should be in the range the old check rejected, corr {corr}");
+        assert!(m.beat_result().is_some(), "corr {corr}");
+        // ... and the GUI warns about the routing (threshold 0.5)
+        assert!(corr > 0.5);
     }
 
     #[test]

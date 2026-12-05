@@ -1,11 +1,39 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.2.1
+Version 1.3
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.3
+- Tune neu gebaut, angelehnt an Auto-Tune Pro:
+  - die Korrektur sitzt genau auf dem Ton, statt ~20 ms hinterherzulaufen
+  - reine Korrektur ohne Körnung, Phasing oder Klicks (Varispeed)
+  - neue Regler Humanize (lange Töne behalten ihr Vibrato) und Flex
+    (Slides und Bends bleiben frei), im Tune-Fenster
+  - breites Vibrato springt auf gehaltenen Tönen nicht mehr zum Nachbarton
+  - Pitch/Formant klingen sauberer
+- Neuer Regler „Analog“ im EQ und in Tone & Air: angehobene Bänder
+  bekommen Obertöne wie bei einem analogen EQ (Absenkungen bleiben sauber)
+- Presets nutzen Humanize, Flex und Analog; die KI kennt die neuen Regler
+- Alte Projekte laden wie gewohnt: Humanize, Flex und Analog stehen dort
+  auf 0 %. Tune braucht jetzt ca. 46 statt 40 ms Vorlauf.
+
+NEU IN 1.2.4
+- Anleitung „Beat verbinden“ korrigiert: zuerst die Beat-Spur anwählen,
+  dann an der Vocal-Spur rechtsklicken (stand vorher falsch herum)
+- Die Analyse warnt, wenn der Beat auch über die Vocal-Spur läuft
+
+NEU IN 1.2.3
+- Analyse: Der Beat wurde verworfen, wenn auf der Vocal-Spur auch Beat
+  mitklang (fertiger Song, Übersprechen). Jetzt wird er erkannt.
+- Sidechain robuster: VoxChain bittet FL, es auch bei stiller Vocal-Spur
+  weiterlaufen zu lassen, und liest den Beat-Eingang auch dann sicher,
+  wenn FL ihn weglässt
+- Maus auf den Beat-Balken zeigt, ob FL den Beat schickt
+- Anleitung „Beat verbinden“: „Allow smart disable“ ausschalten
 
 NEU IN 1.2.1
 - Neues Artist-Preset: Pz' – Havana
@@ -89,13 +117,18 @@ API (automatisch):
 -----------------------------------------------
 Beat an VoxChain schicken (Sidechain), einmalig pro Projekt:
   1. Beat und Vocals auf eigenen Mixer-Tracks, VoxChain auf dem Vocal-Track.
-  2. Vocal-Track im Mixer anklicken.
-  3. Auf dem Beat-Track den kleinen Routing-Pfeil unten rechtsklicken →
-     „Sidechain to this track“. Der Beat läuft normal weiter auf den Master.
+  2. Die BEAT-Spur im Mixer anklicken.
+  3. Unten an der VOCAL-Spur den kleinen Pfeil rechtsklicken →
+     „Sidechain to this track“. Der Regler, der dort erscheint, bleibt
+     auf 0 % – sonst läuft der Beat auch durch VoxChain. Auf den Master
+     läuft der Beat normal weiter.
   4. In FLs Plugin-Fenster von VoxChain oben links aufs Zahnrad
      (nicht das ⚙ von VoxChain) → Processing → Connections →
      bei „Beat (Sidechain)“ statt „--“ die 1 wählen.
-  5. Play: Der Beat-Balken unten links im Plugin muss sich bewegen.
+  5. Im selben Tab unter Options „Allow smart disable“ ausschalten.
+     Sonst pausiert FL das Plugin, solange die Vocal-Spur still ist.
+  6. Play: Der Beat-Balken unten links im Plugin muss sich bewegen.
+     Maus auf den Balken: Dort steht, ob FL den Beat überhaupt schickt.
 
 Dann unten rechts „Analysieren“ drücken und den Song abspielen (bis 30 s).
 Das Display darunter zeigt drei Werte. Ein Klick auf eine Zeile wendet
@@ -161,6 +194,21 @@ Eigene Presets:
     Datei weitergeben; der Inhalt lässt sich auch per „Antwort einfügen“
     laden (dann ohne Plugins).
 
+Tune (Klick auf „Tune“ zeigt alle Regler):
+  - Tonart und Skala vom Beat übernehmen (analysieren, dann auf „Tonart“
+    klicken). Chromatisch passt immer, snappt aber auf jeden Halbton.
+  - Speed: wie schnell ein Ton auf die richtige Höhe gezogen wird.
+    0–5 ms = harter Robo-Snap, 8–25 ms = tight, ab 40 ms natürlich.
+  - Humanize: gehaltene Töne werden langsamer korrigiert und behalten ihr
+    Vibrato, kurze Töne snappen weiter.
+  - Flex: korrigiert nur, wenn du nah am Ton bist. Slides, Scoops und
+    Bends bleiben natürlich. 0 % = klassisch.
+
+Analog (EQ und Tone & Air):
+  - Gibt Anhebungen Obertöne dazu wie ein analoger EQ: Low wird wärmer,
+    Präsenz bekommt Biss, Air glänzt. Absenkungen bleiben sauber.
+  - 20–40 % dezent, 50–70 % deutlich bis dreckig, 0 % = sauber.
+
 Pitch & Formant (im Tune-Modul):
   - Pitch ist einer der drei Tune-Knöpfe und transponiert die Stimme
     (±12 Halbtöne). Formant (Klick auf „Tune“) macht sie kleiner/heller (+)
@@ -172,7 +220,7 @@ Pitch & Formant (im Tune-Modul):
 
 7. GUT ZU WISSEN
 ----------------
-- Latenz: Tune braucht ca. 40 ms Vorlauf. FL gleicht das beim Abspielen
+- Latenz: Tune braucht ca. 46 ms Vorlauf. FL gleicht das beim Abspielen
   aus. Beim Einsingen Tune ausschalten, sonst hörst du dich verzögert.
 - Die Stimme wird intern mono verarbeitet (Vocals sind mono),
   Double/Delay/Hall machen sie wieder stereo.

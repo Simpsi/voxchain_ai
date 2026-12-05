@@ -157,6 +157,11 @@ fn all_on() -> Settings {
     s.comp2.enabled = true;
     s.saturation.enabled = true;
     s.tone.enabled = true;
+    s.tone.presence_db = 3.0;
+    s.tone.air_db = 4.0;
+    s.tone.analog_pct = 40.0;
+    s.tune.humanize_pct = 30.0;
+    s.tune.flex_pct = 20.0;
     s.doubler.enabled = true;
     s.delay.enabled = true;
     s.reverb.enabled = true;
@@ -193,6 +198,12 @@ fn main() {
         s.eq.enabled = true;
         cases.push(("eq", s));
         let mut s = base();
+        s.eq.enabled = true;
+        s.eq.mud_db = 2.0;
+        s.eq.mid_db = 3.0;
+        s.eq.analog_pct = 50.0;
+        cases.push(("eq +analog", s));
+        let mut s = base();
         s.deesser.enabled = true;
         cases.push(("de-esser", s));
         let mut s = base();
@@ -210,6 +221,13 @@ fn main() {
         let mut s = base();
         s.tone.enabled = true;
         cases.push(("tone", s));
+        let mut s = base();
+        s.tone.enabled = true;
+        s.tone.low_db = 2.0;
+        s.tone.presence_db = 3.0;
+        s.tone.air_db = 4.0;
+        s.tone.analog_pct = 50.0;
+        cases.push(("tone +analog", s));
         let mut s = base();
         s.doubler.enabled = true;
         cases.push(("doubler", s));

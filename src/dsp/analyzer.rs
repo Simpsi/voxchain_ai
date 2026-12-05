@@ -58,6 +58,11 @@ pub struct AnalysisResult {
     /// processed vocal vs. beat while both played
     #[serde(default)]
     pub fit: Option<FitResult>,
+    /// correlation of the vocal input with the sidechain (about 0 for a dry vocal and a beat).
+    /// High values mean the beat also runs through the vocal track, or the sidechain carries
+    /// the vocal itself
+    #[serde(default)]
+    pub sidechain_corr: f32,
 }
 
 pub struct Analyzer {

@@ -336,6 +336,8 @@ pub struct Processor {
     out_abb: Vec<AudioBusBuffers>,
     in_changes: ComWrapper<ParamChanges>,
     out_changes: ComWrapper<ParamChanges>,
+    /// test helper: pass the main input bus alone, like a host that leaves the sidechain out
+    main_input_only: bool,
 }
 
 // Only ever used by one thread at a time (behind the slot's mutex).
@@ -378,7 +380,26 @@ impl Processor {
             out_abb,
             in_changes: ParamChanges::new(64),
             out_changes: ParamChanges::new(64),
+            main_input_only: false,
         }
+    }
+
+    /// Test helper: audio for the first auxiliary (sidechain) input of the next process calls.
+    #[doc(hidden)]
+    pub fn set_sidechain(&mut self, l: &[f32], r: &[f32]) {
+        if let (Some(bus), Some(abb)) = (self.in_bufs.get_mut(1), self.in_abb.get_mut(1)) {
+            for (ch, src) in bus.iter_mut().zip([l, r]) {
+                let n = src.len().min(ch.len());
+                ch[..n].copy_from_slice(&src[..n]);
+            }
+            abb.silenceFlags = 0;
+        }
+    }
+
+    /// Test helper: pass only the main input bus (`numInputs = 1`).
+    #[doc(hidden)]
+    pub fn set_main_input_only(&mut self, on: bool) {
+        self.main_input_only = on;
     }
 
     /// Processes `l`/`r` in place (`offset` = position inside the host buffer, for the transport).
@@ -431,7 +452,7 @@ impl Processor {
             processMode: ProcessModes_::kRealtime as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             numSamples: n as i32,
-            numInputs: self.in_abb.len() as i32,
+            numInputs: if self.main_input_only { self.in_abb.len().min(1) } else { self.in_abb.len() } as i32,
             numOutputs: self.out_abb.len() as i32,
             inputs: if self.in_abb.is_empty() { ptr::null_mut() } else { self.in_abb.as_mut_ptr() },
             outputs: self.out_abb.as_mut_ptr(),

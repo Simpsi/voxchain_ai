@@ -314,13 +314,13 @@ LEVEL REFERENCE: Thresholds are absolute dBFS measured after input_gain. Assume 
 
 MODULE GUIDE (typical values, go outside them when a style calls for it):
 - gate: removes room noise/bleed between phrases. threshold 6-10 dB above the noise floor (typ. -55..-40), range 10-25 dB (natural) or 40+ (hard), attack 0.5-3 ms, hold 20-80 ms, release 80-250 ms. Disable for clean studio recordings or when breaths are part of the vibe.
-- tune: real-time pitch correction (PSOLA, keeps formants). retune_ms 0-5 = hard robotic snap (modern trap/rage/underground melodic), 8-25 = tight but natural, 40-100 = gentle. strength_pct usually 100. key/scale MUST match the beat. If the user gives the key, use it. If an analysis gives an estimated key you may use it but say in the explanation that it was estimated from the vocal and should be checked against the beat. Otherwise use scale "chromatic" (works in any key) and tell the user to set key/scale for the stronger effect. pitch_semi transposes the voice (formants stay): pitched-up digicore/hyperpop/"nightcore" leads +2..+5, deep/"slowed" voices or octave-down layers -3..-12; keep 0 unless the style asks for it. formant_semi changes the voice character without changing pitch: +1..+3 smaller/younger/brighter (often together with pitch up for the typical pitched digicore sound), -1..-3 bigger/darker. Both need the tune module on; set strength_pct 0 for a pure pitch shift without correction.
-- eq: hpf_hz 70-110 (deep male), 100-160 (female/thin/ad-libs), 24dB slope normally. lpf_hz 20000 = off; lower it only for darker/lo-fi/telephone effects (telephone: hpf 400-700 + lpf 2500-4000). mud_* bell: cut 2-5 dB around 200-450 Hz when boomy/boxy. mid_* bell: cut nasal/honky 800-1500 Hz, or gently boost 1-3 kHz for bite.
+- tune: real-time pitch correction modelled on Auto-Tune Pro, with a clean varispeed engine (no grainy artefacts). retune_ms 0-5 = hard robotic snap (modern trap/rage/underground melodic), 8-25 = tight but natural, 40-100 = gentle. strength_pct usually 100. humanize_pct: held notes are retuned more slowly so their vibrato and movement stay, short notes still snap at retune_ms (0 = every note snaps; 15-35 strong but smooth tune; 40-70 natural pop/R&B). flex_pct: correct only when the voice is near the note, so slides, scoops and bends pass untouched (0 = classic, always correct; 20-50 natural; 60-100 just gentle nudges). Hard robotic tune: humanize 0-10, flex 0. "Strong but smooth" melodic tune: retune 4-12, humanize 15-35, flex 0-20. Natural tuning: retune 15-40, humanize 30-60, flex 20-50. key/scale MUST match the beat. If the user gives the key, use it. If an analysis gives an estimated key you may use it but say in the explanation that it was estimated from the vocal and should be checked against the beat. Otherwise use scale "chromatic" (works in any key) and tell the user to set key/scale for the stronger effect. pitch_semi transposes the voice (formants stay): pitched-up digicore/hyperpop/"nightcore" leads +2..+5, deep/"slowed" voices or octave-down layers -3..-12; keep 0 unless the style asks for it. formant_semi changes the voice character without changing pitch: +1..+3 smaller/younger/brighter (often together with pitch up for the typical pitched digicore sound), -1..-3 bigger/darker. Both need the tune module on; set strength_pct 0 for a pure pitch shift without correction.
+- eq: hpf_hz 70-110 (deep male), 100-160 (female/thin/ad-libs), 24dB slope normally. lpf_hz 20000 = off; lower it only for darker/lo-fi/telephone effects (telephone: hpf 400-700 + lpf 2500-4000). mud_* bell: cut 2-5 dB around 200-450 Hz when boomy/boxy. mid_* bell: cut nasal/honky 800-1500 Hz, or gently boost 1-3 kHz for bite. analog_pct adds harmonics to boosted bells only (cuts stay clean): 20-40 subtle analog bite, 50-70 gritty/lo-fi, 0 for clean hi-fi.
 - deesser: split-band, only the band above freq_hz is reduced. freq 5000-6500 (male), 6500-8500 (female). threshold -40..-28 at the reference level, range 4-10 dB (more for bright tuned/air-boosted vocals).
 - comp1: FET-style peak compressor for catching transients. threshold so that loud words get 3-8 dB of reduction (about -22..-12 at the reference level), ratio 4-8 (12-20 for aggressive, in-your-face rap), attack 0.5-5 ms, release 40-150 ms, makeup_db roughly half the reduction, mix_pct 100 (or 40-70 for parallel compression).
 - comp2: opto-style RMS leveler for a smooth, consistent vocal. threshold for 2-4 dB reduction (about -24..-16), ratio 2-4, attack 10-30 ms, release 200-800 ms (program dependent).
 - saturation: warm = subtle tube harmonics, tape = soft + slightly darker top, crunch = hard clipping / distortion (rage, aggressive). drive_db 3-8 subtle, 10-18 obvious, 18-30 extreme. mix_pct below 100 for parallel grit.
-- tone: low shelf 100-250 Hz (+ for warmth, - to thin out). presence bell 2500-5000 Hz for clarity and forwardness (avoid big boosts if harsh). air shelf 10000-16000 Hz, +2..+6 dB for an expensive, airy top (pair with enough de-essing).
+- tone: low shelf 100-250 Hz (+ for warmth, - to thin out). presence bell 2500-5000 Hz for clarity and forwardness (avoid big boosts if harsh). air shelf 10000-16000 Hz, +2..+6 dB for an expensive, airy top (pair with enough de-essing). analog_pct makes the boosts sound like an analog EQ: harmonics from boosted bands (low shelf = warmth that also reads on small speakers, presence = bite, air = exciter-like sheen); 20-40 subtle and expensive, 40-60 warm/vintage, 0 for a clean modern top. Cuts stay clean.
 - doubler: artificial double/stereo spread. amount_pct 20-40 subtle width, 50-80 obvious double, width_pct 60-100, delay_ms 10-25, detune_cents 5-12.
 - delay: sync is a note value relative to the FL Studio tempo ("free" uses time_ms). mix_pct 8-25 typical, 30-45 for washed effects. feedback_pct 20-45. pingpong for width. hpf 200-500 and lpf 3000-8000 keep echoes behind the vocal. duck_pct 30-70 keeps the lead clear (echoes bloom in the gaps).
 - reverb: size_pct 15-35 room, 40-70 plate/medium hall, 75-100 big hall/ambient. decay_s 0.6-1.5 tight, 1.8-3.5 lush, 4-10 ambient/ethereal. predelay_ms 10-40 keeps words clear. damping_hz 5000-9000 (lower = darker). hpf 200-500. mix_pct 8-18 typical, 20-40 dreamy/ethereal. width_pct 80-100. duck_pct 0-40.
@@ -442,6 +442,8 @@ pub fn tool_schema() -> Value {
                         ("scale", enum_schema("scale; chromatic works in any key", Scale::names())),
                         ("retune_ms", num("retune speed 0..200 ms, 0 = instant hard-tune")),
                         ("strength_pct", num("correction amount 0..100 %")),
+                        ("humanize_pct", num("0..100 %: held notes are retuned more slowly and keep their vibrato; 0 = every note snaps")),
+                        ("flex_pct", num("0..100 %: only correct near the note, slides and bends stay free; 0 = classic")),
                         ("pitch_semi", num("transpose -12..12 semitones (0 = off); needs the module on, correction can be 0 %")),
                         ("formant_semi", num("formant shift -5..5 semitones (0 = off): + smaller/brighter, - bigger/darker voice")),
                     ],
@@ -462,6 +464,7 @@ pub fn tool_schema() -> Value {
                         ("mid_hz", num("bell 2 frequency 500..5000 Hz")),
                         ("mid_db", num("bell 2 gain -15..6 dB")),
                         ("mid_q", num("bell 2 Q 0.3..5")),
+                        ("analog_pct", num("0..100 %: harmonics on boosted bells like an analog EQ; 0 = clean")),
                     ],
                 ),
             ),
@@ -504,6 +507,7 @@ pub fn tool_schema() -> Value {
                         ("presence_q", num("presence Q 0.3..4")),
                         ("air_hz", num("air shelf 5000..20000 Hz")),
                         ("air_db", num("air shelf gain -6..15 dB")),
+                        ("analog_pct", num("0..100 %: harmonics on boosts like an analog EQ (low shelf warmth, presence bite, air sheen); 0 = clean")),
                     ],
                 ),
             ),
@@ -716,13 +720,13 @@ Pegel: Thresholds sind absolute dBFS nach input_gain. Ohne Analyse annehmen: akt
 
 WERTE (Einheit, erlaubter Bereich, typisch)
 - gate: threshold_db −80…−10 (6–10 dB über dem Rauschen), range_db 0…80, attack_ms 0.1…25, hold_ms 0…300, release_ms 10…1000
-- tune: key C…B, scale chromatic/major/minor/harmonic_minor/major_pentatonic/minor_pentatonic, retune_ms 0…200 (0–5 = harter Robo-Snap, 8–25 = tight, 40+ = natürlich), strength_pct 0…100. Tonart unbekannt → "chromatic". pitch_semi −12…12 (Transponieren, 0 = aus; Pitched-Up-Sound +2…+5), formant_semi −5…5 (0 = aus; + kleiner/heller, − größer/dunkler). Beide brauchen tune enabled; strength_pct 0 = nur Pitch-Shift ohne Korrektur.
-- eq: hpf_hz 20…800 (Männerstimme 70–110, dünn/Ad-Libs 100–160), hpf_slope "12dB"/"24dB", lpf_hz 2000…20000 (20000 = aus), mud_hz 120…1000 / mud_db −15…6 / mud_q 0.3…5, mid_hz 500…5000 / mid_db −15…6 / mid_q 0.3…5
+- tune: key C…B, scale chromatic/major/minor/harmonic_minor/major_pentatonic/minor_pentatonic, retune_ms 0…200 (0–5 = harter Robo-Snap, 8–25 = tight, 40+ = natürlich), strength_pct 0…100, humanize_pct 0…100 (gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato; 0 = alles snappt, 15–35 stark aber weich, 40–70 natürlich), flex_pct 0…100 (korrigiert nur nahe am Ton, Slides/Bends bleiben frei; 0 = klassisch, 20–50 natürlich). Tonart unbekannt → "chromatic". pitch_semi −12…12 (Transponieren, 0 = aus; Pitched-Up-Sound +2…+5), formant_semi −5…5 (0 = aus; + kleiner/heller, − größer/dunkler). Beide brauchen tune enabled; strength_pct 0 = nur Pitch-Shift ohne Korrektur.
+- eq: hpf_hz 20…800 (Männerstimme 70–110, dünn/Ad-Libs 100–160), hpf_slope "12dB"/"24dB", lpf_hz 2000…20000 (20000 = aus), mud_hz 120…1000 / mud_db −15…6 / mud_q 0.3…5, mid_hz 500…5000 / mid_db −15…6 / mid_q 0.3…5, analog_pct 0…100 (Obertöne auf angehobenen Bändern wie ein Analog-EQ; 20–40 dezent, 50–70 dreckig)
 - deesser: freq_hz 3000…12000 (m 5000–6500, w 6500–8500), threshold_db −60…0 (typ. −40…−28), range_db 0…20
 - comp1 (FET): threshold_db −60…0, ratio 1…20, attack_ms 0.05…50, release_ms 10…1000, makeup_db −6…24, mix_pct 0…100 (laute Wörter 3–8 dB Reduktion)
 - comp2 (Opto): threshold_db −60…0, ratio 1…10, attack_ms 1…100, release_ms 30…3000, makeup_db −6…24, mix_pct 0…100 (2–4 dB Reduktion)
 - saturation: mode "warm"/"tape"/"crunch", drive_db 0…30 (3–8 dezent, 10–18 deutlich), mix_pct 0…100
-- tone: low_hz 50…500 / low_db −12…12, presence_hz 1000…8000 / presence_db −12…12 / presence_q 0.3…4, air_hz 5000…20000 / air_db −6…15
+- tone: low_hz 50…500 / low_db −12…12, presence_hz 1000…8000 / presence_db −12…12 / presence_q 0.3…4, air_hz 5000…20000 / air_db −6…15, analog_pct 0…100 (Obertöne auf Anhebungen: Low-Shelf Wärme, Präsenz Biss, Air Glanz; 20–40 dezent, 40–60 warm/vintage)
 - doubler: amount_pct 0…100, width_pct 0…100, delay_ms 5…45, detune_cents 0…30
 - delay: sync "free"/"1/2"/"1/4"/"1/4D"/"1/4T"/"1/8"/"1/8D"/"1/8T"/"1/16" (D = punktiert, T = triole), time_ms 10…2000 (nur bei free), feedback_pct 0…95, mix_pct 0…100 (typ. 8–25), pingpong true/false, hpf_hz 20…2000, lpf_hz 1000…20000, duck_pct 0…100
 - reverb: size_pct 0…100, decay_s 0.2…10, predelay_ms 0…200, damping_hz 1000…20000, hpf_hz 20…1500, mix_pct 0…100 (typ. 8–20, verträumt 20–40), width_pct 0…100, duck_pct 0…100
