@@ -1,7 +1,9 @@
 [package]
 name = "voxchain"
-version = "1.3.0"
+version = "1.4.0"
 edition = "2021"
+# lowest Rust that builds VoxChain (egui 0.37 needs 1.95); releases and CI use 1.97.0
+rust-version = "1.95"
 description = "KI-Vocal-Rack für FL Studio (VST3)"
 repository = "https://github.com/Simpsi/voxchain_ai"
 publish = false
@@ -20,7 +22,6 @@ copypasta = { version = "0.10", default-features = false, features = ["x11"] }
 dirs = "6"
 parking_lot = "0.12"
 atomic_float = "1.1"
-crossbeam-channel = "0.5"
 realfft = "3.5"
 # hosting the user's own VST3 plugins in slots
 vst3 = "0.3"
@@ -31,15 +32,29 @@ base64 = "0.23"
 lto = "thin"
 strip = "symbols"
 opt-level = 3
+# keep "unwind" (the default) on purpose: a panic in a background thread (e.g. the AI request)
+# then ends only that thread instead of the whole FL Studio process, and nice-plug's panic hook
+# logs it with a backtrace (addresses resolvable with the dist/*.dbg file)
+panic = "unwind"
+
+# Windows release build (scripts/build-windows.sh): same code as `release`, plus line tables, so
+# the script can split them into a separate debug file (dist/*.dbg) and ship a stripped DLL
+[profile.dist]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"
 
 [profile.dev]
 opt-level = 1
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [features]
 standalone = ["nice-plug/standalone"]
+# debug hooks for the integration tests (environment variables such as VOXCHAIN_TEST_BEAT_THRU);
+# never enabled in release builds
+test-hooks = []
 
 [[bin]]
 name = "voxchain_standalone"

@@ -97,6 +97,22 @@ pub static VST3_SIDECHAIN_PROBE: std::sync::atomic::AtomicI32 = std::sync::atomi
 pub const SIDECHAIN_UNKNOWN: i32 = i32::MIN;
 /// See [`VST3_SIDECHAIN_PROBE`].
 pub const SIDECHAIN_NOT_PASSED: i32 = -1;
+
+std::thread_local! {
+    static SIDECHAIN_PROBE_THIS_CALL: std::cell::Cell<i32> = const { std::cell::Cell::new(SIDECHAIN_UNKNOWN) };
+}
+
+/// VoxChain patch: like [`VST3_SIDECHAIN_PROBE`], but for the process call running on this thread
+/// right now, so it belongs to the instance that calls it from its `Plugin::process()` (hosts run
+/// several instances on parallel threads).
+pub fn vst3_sidechain_probe() -> i32 {
+    SIDECHAIN_PROBE_THIS_CALL.with(|c| c.get())
+}
+
+#[doc(hidden)]
+pub fn set_vst3_sidechain_probe(value: i32) {
+    SIDECHAIN_PROBE_THIS_CALL.with(|c| c.set(value));
+}
 pub mod wrapper;
 
 mod event_loop;

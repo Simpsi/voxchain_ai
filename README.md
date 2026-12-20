@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.3-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.4-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.3-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.4-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -26,21 +26,38 @@ VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
 
+## Neu in 1.4
+
+- **Stack**: zwei gepitchte Layer deiner Stimme (Oktave, Quinte, Harmonien in der Tonart) – der geschichtete Digicore-Sound ohne extra Spuren
+- **Auto-Level**: gleicht schwankende Vocals vor dem Kompressor auf einen Zielpegel aus, auf Wunsch dem Beat folgend
+- **Throw**: am Ende einer Phrase geht das Delay (oder der Hall) auf und klingt länger nach · **Reverse-Delay** für Intros und Outros
+- **Fuzz** (Rage-Verzerrung) und **Bitcrush** (Lo-Fi) in der Sättigung, mit Tiefpass gegen Kratzen
+- **De-Breath** im Gate macht Atmer leiser
+- **Tune**: **REC**-Modus mit ca. 14 ms Latenz zum Einsingen, **Stimmton** für Beats, die nicht auf 440 Hz gestimmt sind
+- Die Analyse erkennt Harmonisch Moll und die Stimmung des Beats; KI und Presets kennen alle neuen Funktionen
+
+Behoben:
+
+- **Plugin öffnete sich 100x / Lag**: VoxChain holt sich nicht mehr ständig den Fokus, FL startet es nicht mehr in einer Schleife neu, das Fenster wächst beim Öffnen nicht mehr
+- **Digicore zu leise**: Pitch und Formant zusammen machten die Stimme bis zu 16 dB leiser
+- **Sidechain und Mono**: Mono-Vocals kommen ohne −6 dB an, ein Mono-Beat landet auf beiden Kanälen
+- Stürzt VoxChain ab, steht der Grund in `%APPDATA%\VoxChain\absturz.log`
+
 ## Features
 
 | Modul | Was es macht |
 |---|---|
-| **Gate** | macht Rauschen und Atmer zwischen den Phrasen leiser |
+| **Gate** | macht Rauschen zwischen den Phrasen leiser · **De-Breath** für Atmer |
 | **Tune** | Echtzeit-Autotune nach dem Vorbild von Auto-Tune Pro: Key, Scale, Speed bis zum harten Robo-Snap · **Humanize** und **Flex** für natürliche lange Töne und Slides · **Pitch** ±12 Halbtöne · **Formant** ±5 |
 | **EQ** | Low-Cut (12/24 dB), Mud-Cut, Mitten-Band, High-Cut · **Analog**: Obertöne auf Anhebungen |
 | **De-Esser** | zähmt S- und Zischlaute |
 | **Comp 1 · FET** | schnell, fängt Spitzen ab |
 | **Comp 2 · Opto** | weich, macht die Lautstärke gleichmäßig |
-| **Sättigung** | Warm, Tape oder Crunch, parallel mischbar |
+| **Sättigung** | Warm, Tape, Crunch, Fuzz oder Bitcrush, parallel mischbar |
 | **Tone & Air** | Bauch, Präsenz und Glanz · **Analog**: Obertöne wie ein analoger EQ |
 | **Double** | breite, leicht verstimmte Doppelung |
-| **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus |
-| **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg |
+| **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus · Reverse und Throw |
+| **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg · Throw |
 | **Limiter** | Sicherheitsnetz am Ende |
 | **4 Plugin-Slots** | deine eigenen VST3-Plugins direkt im Rack (Pre, Mid oder Post) |
 
@@ -58,7 +75,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.3-Windows.zip](release/VoxChain-AI-1.3-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.4-Windows.zip](release/VoxChain-AI-1.4-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -123,7 +140,7 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 
 ![Preset-Menü](docs/presets.png)
 
-- **Werks-Presets** nach Sound: Clean Pop Lead, Trap Hard-Tune, Dreamy Melodic, Rage Distorted, Smooth R&B, Ad-Libs Wide, Pitched-Up Digicore, Lo-Fi Telefon, Rap Dry & Upfront
+- **Werks-Presets** nach Sound: Neutral (Reset), Clean Pop Lead, Trap Hard-Tune Lead, Dreamy Melodic, Rage Distorted, Smooth R&B, Ad-Libs Wide, Pitched-Up Digicore, Lo-Fi Telefon, Rap Dry & Upfront
 - **Lucy Bedroque · Fête de la Vanille**: der EP-Sound plus ein Preset pro Song
 - **che**: MARCELINE, BA$$, Tell U Sum
 - **Pz'**: Havana
@@ -143,15 +160,15 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 flowchart TD
     IN([Vocal-Spur]) --> PRE[[Slot Pre]]
     PRE --> A["Gate → Tune → EQ → De-Esser"]
-    A --> B["Comp 1 · FET → Comp 2 · Opto → Sättigung → Tone & Air"]
+    A --> B["Auto-Level → Comp 1 · FET → Comp 2 · Opto → Sättigung → Tone & Air"]
     B --> MID[[Slot Mid]]
-    MID --> C["Double → Delay + Hall"]
+    MID --> C["Stack + Double → Delay + Hall"]
     C --> POST[[Slot Post]]
     POST --> LIM[Limiter] --> OUT([Mixer])
     BEAT([Beat über Sidechain]) -.-> AN["Analyse · Spektrum · Meter"]
 ```
 
-Die Stimme läuft bis zum Mid-Slot mono, ab Double, Delay und Hall stereo.
+Die Stimme läuft bis zum Mid-Slot mono, ab Stack, Double, Delay und Hall stereo.
 
 ## Tune und Analog-EQ
 
@@ -170,11 +187,12 @@ Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,77 µs pro Sample · **3,7 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 0,92 µs pro Sample · 4,4 % |
-| Teuerste Module | Hall ≈ 0,25 µs · Tune ≈ 0,10 µs (mit Pitch/Formant ≈ 0,16 µs) pro Sample |
-| Langsamster Block (99,9 %) | ≈ 80 µs (mit Analyse ≈ 140 µs) von 1333 µs Zeitbudget |
-| Speicher-Allokationen im Audio-Thread | **0** |
+| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,79 µs pro Sample · **3,8 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 0,90 µs pro Sample · 4,3 % |
+| Teuerste Module | Hall ≈ 0,21 µs · Tune ≈ 0,11 µs (mit Pitch/Formant ≈ 0,30 µs) pro Sample |
+| Neu in 1.4 | Stack mit 2 Stimmen ≈ 0,10 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · REC kostet so viel wie Tune |
+| Langsamster Block (99,9 %) | ≈ 90 µs (mit Analyse ≈ 175 µs) von 1333 µs Zeitbudget |
+| Speicher-Allokationen im Audio-Thread | **0**, auch am Ende einer Analyse |
 | Live-Spektrum | < 1 ns pro Sample im Audio-Thread · ≈ 20 µs pro Bild in der Oberfläche |
 | Oberfläche | ≈ 0,4–0,8 ms pro Bild · im Leerlauf ≈ 4 Bilder/s statt 30 |
 
@@ -182,7 +200,7 @@ Ausgeschaltete Module kosten praktisch nichts. Tune braucht ca. 46 ms Vorlauf, d
 
 ## Selbst bauen
 
-Voraussetzung: [Rust](https://rustup.rs) (stable). Unter Windows mit dem MSVC-Toolchain.
+Voraussetzung: [Rust](https://rustup.rs) 1.97 (damit werden Releases und CI gebaut; mindestens 1.95). Unter Windows mit dem MSVC-Toolchain.
 
 ```bash
 cargo build --release --lib        # Plugin bauen
@@ -191,13 +209,34 @@ cargo run --release --features standalone --bin voxchain_standalone   # Oberflä
 cargo run --release --example perf # Performance-Bericht
 ```
 
+Für die Oberfläche ohne DAW braucht es unter Linux die ALSA- und JACK-Pakete: `sudo apt install pkg-config libasound2-dev libjack-jackd2-dev`.
+
 Unter Windows entsteht `target\release\voxchain.dll`. Als VST3 einbinden:
 
 ```
 VoxChain AI.vst3\Contents\x86_64-win\VoxChain AI.vst3   ← die umbenannte DLL
 ```
 
-Von Linux aus baut [`scripts/build-windows.sh`](scripts/build-windows.sh) die Windows-Version samt Release-ZIP (braucht `mingw-w64` und `rustup component add rust-src`).
+Von Linux aus baut [`scripts/build-windows.sh`](scripts/build-windows.sh) die Windows-Version: Release-ZIP, SHA256-Prüfsumme und eine Debug-Datei (`.dbg`, für Absturz-Adressen, nicht in der ZIP) landen in `dist/`. Einmalig einrichten:
+
+```bash
+sudo apt install mingw-w64 zip
+rustup component add rust-src                # Standard: std wird für Windows mitgebaut
+rustup target add x86_64-pc-windows-gnu      # nur für VOXCHAIN_STD=prebuilt
+```
+
+Nach Änderungen an den Abhängigkeiten `python3 scripts/third-party-licenses.py` ausführen und das Ergebnis committen – das erneuert die Lizenzliste (`packaging/Lizenzen/`), die in die ZIP kommt.
+
+**Hosting-Tests:** `tests/hosting.rs` lädt VoxChain selbst als VST3-Plugin und schickt Audio durch. Ohne Plugin-Bundle werden diese Tests übersprungen (*ignored*). So laufen sie:
+
+```bash
+cargo build --release --lib --features test-hooks
+mkdir -p /tmp/vc/VoxChain.vst3/Contents/x86_64-linux
+cp target/release/libvoxchain.so /tmp/vc/VoxChain.vst3/Contents/x86_64-linux/VoxChain.so
+VOXCHAIN_TEST_VST3=/tmp/vc/VoxChain.vst3 cargo test --release --features test-hooks --test hosting -- --ignored
+```
+
+`--features test-hooks` schaltet Test-Schalter im Plugin frei (z. B. für den Sidechain-Test); Release-Builds haben sie nicht. Bei jedem Push auf `main` und bei Pull Requests prüft GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) die Tests, die Hosting-Tests und den Windows-Build.
 
 <details>
 <summary><b>Projektaufbau</b></summary>
@@ -220,8 +259,9 @@ src/
 examples/perf.rs       Performance-Bericht
 examples/*_render.rs   Tune bzw. ganze Chain offline auf eine Datei rechnen (Hörtests)
 tests/hosting.rs       lädt ein echtes VST3 und schickt Audio durch
-packaging/             LIESMICH für die Release-ZIP
-scripts/               Windows-Build von Linux aus
+tests/old_projects.rs  alte Projekte (1.1–1.3) laden weiter, Beispieldaten in tests/fixtures/
+packaging/             LIESMICH und Lizenzen für die Release-ZIP
+scripts/               Windows-Build von Linux aus, DLL-Prüfung, Lizenzliste
 ```
 
 </details>
@@ -237,5 +277,6 @@ scripts/               Windows-Build von Linux aus
 
 - Gebaut mit [nice-plug](https://crates.io/crates/nice-plug) (Plugin-Framework, mit einem kleinen Fix für den VST3-Sidechain in [`vendor/nice-plug`](vendor/nice-plug/VOXCHAIN-PATCH.md)), [egui](https://github.com/emilk/egui) (Oberfläche), [realfft](https://crates.io/crates/realfft), [vst3](https://crates.io/crates/vst3), [ureq](https://crates.io/crates/ureq), [serde](https://serde.rs) und weiteren Open-Source-Bibliotheken.
 - Schriften **Chakra Petch** (The Chakra Petch Project Authors) und **VT323** (The VT323 Project Authors), SIL Open Font License 1.1 ([`assets/OFL-ChakraPetch.txt`](assets/OFL-ChakraPetch.txt), [`assets/OFL-VT323.txt`](assets/OFL-VT323.txt)).
+- Die Bibliotheken stehen unter MIT, Apache-2.0, ISC, BSD-3-Clause, BSL-1.0, Zlib, Unicode-3.0, CDLA-Permissive-2.0 und MPL-2.0 (option-ext); egui bringt die Schriften Ubuntu Light, Noto Emoji und Hack mit. Liste und Lizenztexte: [`packaging/Lizenzen/`](packaging/Lizenzen/Drittanbieter.txt), in der ZIP unter `Lizenzen/`.
 - Die KI-Funktionen nutzen **Claude** von Anthropic.
 - VoxChain AI © 2026 Simpsi. Alle Rechte vorbehalten – der Code ist zum Anschauen da, eine Open-Source-Lizenz gibt es nicht.

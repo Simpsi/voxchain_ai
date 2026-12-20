@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # the Rust version releases are built with (scripts/build-windows.sh warns about others)
+  RUST_VERSION: "1.97.0"
+
+jobs:
+  linux:
+    name: Tests und Windows-Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-gnu
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Pakete (MinGW-w64, zip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 zip
+
+      - name: Tests
+        run: cargo test --locked --release
+
+      - name: Plugin für die Hosting-Tests bauen (mit Test-Hooks)
+        run: |
+          cargo build --locked --release --lib --features test-hooks
+          mkdir -p "$RUNNER_TEMP/VoxChain.vst3/Contents/x86_64-linux"
+          cp target/release/libvoxchain.so "$RUNNER_TEMP/VoxChain.vst3/Contents/x86_64-linux/VoxChain.so"
+
+      - name: Hosting-Tests (echtes VST3 laden)
+        env:
+          VOXCHAIN_TEST_VST3: ${{ runner.temp }}/VoxChain.vst3
+        run: cargo test --locked --release --features test-hooks --test hosting -- --ignored --test-threads=1
+
+      - name: Windows-Version bauen (Release-ZIP)
+        run: scripts/build-windows.sh
+
+      - name: DLL prüfen (nur System-DLLs, VST3-Exporte)
+        run: |
+          dll=$(find dist/pkg -path '*/x86_64-win/*' -type f)
+          scripts/check-dll.sh "$dll"
+
+      - name: Lizenzliste aktuell?
+        run: |
+          python3 scripts/third-party-licenses.py
+          if [ -n "$(git status --porcelain -- packaging/Lizenzen)" ]; then
+            git status --porcelain -- packaging/Lizenzen
+            echo "::error::packaging/Lizenzen ist veraltet: python3 scripts/third-party-licenses.py ausführen und das Ergebnis committen"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxChain-AI-Windows
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            dist/*.dbg
+          if-no-files-found: error
+
+  # Open question from the build script: does the prebuilt Windows std (plain stable, no
+  # -Zbuild-std / RUSTC_BOOTSTRAP) give a DLL that also imports only system DLLs? Informational
+  # only, a failure here does not fail the workflow.
+  prebuilt-std:
+    name: Windows-Build mit vorgefertigter std (Info)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Pakete (MinGW-w64, zip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 zip
+
+      - name: Windows-Version bauen und prüfen
+        run: VOXCHAIN_STD=prebuilt scripts/build-windows.sh

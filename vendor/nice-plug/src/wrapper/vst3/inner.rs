@@ -20,11 +20,14 @@ use parking_lot::Mutex;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use try_lock::TryLock;
 #[cfg(feature = "editor")]
 use vst3::ComWrapper;
-use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait, IEventList, RestartFlags_};
+use vst3::Steinberg::Vst::{
+    IComponentHandler, IComponentHandler2, IComponentHandler2Trait, IComponentHandlerTrait,
+    IEventList, RestartFlags_, SpeakerArrangement,
+};
 use vst3::Steinberg::{kInvalidArgument, kResultOk, tresult};
 use vst3::{ComPtr, ComRef};
 
@@ -114,6 +117,12 @@ pub(crate) struct WrapperInner<P: Vst3Plugin> {
     /// The current latency in samples, as set by the plugin through the [`ActivateContext`] and the
     /// [`ProcessContext`].
     pub current_latency: AtomicU32,
+    /// VoxChain patch: the native parent window the host gave the editor in `IPlugView::attached()`
+    /// (0 while the editor is closed), see `Vst3HostHooks`.
+    pub editor_parent: AtomicUsize,
+    /// VoxChain patch: the speaker arrangements the host asked for on the auxiliary inputs in the
+    /// last accepted `setBusArrangements()` call (empty = the layout's defaults).
+    pub aux_input_arrangements: Mutex<Vec<SpeakerArrangement>>,
     /// A data structure that helps manage and create buffers for all of the plugin's inputs and
     /// outputs based on channel pointers provided by the host.
     pub buffer_manager: AtomicRefCell<BufferManager>,
@@ -189,6 +198,8 @@ pub enum Task<P: Plugin> {
     /// Trigger a restart with the given restart flags. This is a bit set of the flags from
     /// [`vst3::Steinberg::Vst::RestartFlags`].
     TriggerRestart(i32),
+    /// VoxChain patch: tell the host that non-parameter state changed (`IComponentHandler2`).
+    SetDirty,
     // Request the editor to be resized according to its current size. Right now there is no way to
     // handle "denied resize" requests yet.
     #[cfg(feature = "editor")]
@@ -362,6 +373,8 @@ impl<P: Vst3Plugin> WrapperInner<P> {
             current_track_info: AtomicRefCell::new(TrackInfo::default()),
             last_process_status: AtomicCell::new(ProcessStatus::Normal),
             current_latency: AtomicU32::new(0),
+            editor_parent: AtomicUsize::new(0),
+            aux_input_arrangements: Mutex::new(Vec::new()),
             // This is initialized just before calling `Plugin::activate()` so that during the
             // process call buffers can be initialized without any allocations
             buffer_manager: AtomicRefCell::new(BufferManager::for_audio_io_layout(
@@ -429,6 +442,26 @@ impl<P: Vst3Plugin> WrapperInner<P> {
                     }),
                 ))
                 .map(|editor| Arc::new(Mutex::new(editor)));
+        }
+
+        // VoxChain patch: handles the plugin can keep to reach the host (see `Vst3HostHooks`)
+        {
+            let dirty = Arc::downgrade(&wrapper);
+            let parent = Arc::downgrade(&wrapper);
+            let hooks = crate::wrapper::vst3::Vst3HostHooks::new(
+                Arc::new(move || {
+                    if let Some(inner) = dirty.upgrade() {
+                        let _ = inner.schedule_gui(Task::SetDirty);
+                    }
+                }),
+                Arc::new(move || {
+                    parent
+                        .upgrade()
+                        .map(|inner| inner.editor_parent.load(Ordering::Relaxed))
+                        .unwrap_or(0)
+                }),
+            );
+            wrapper.plugin.try_lock().unwrap().vst3_host_hooks(hooks);
         }
 
         wrapper
@@ -731,6 +764,13 @@ impl<P: Vst3Plugin> MainThreadExecutor<Task<P>> for WrapperInner<P> {
                 },
                 None => crate::nice_debug_assert_failure!("Component handler not yet set"),
             },
+            Task::SetDirty => {
+                if let Some(handler) = &*self.component_handler.borrow() {
+                    if let Some(handler2) = handler.cast::<IComponentHandler2>() {
+                        unsafe { handler2.setDirty(1) };
+                    }
+                }
+            }
             #[cfg(feature = "editor")]
             Task::RequestResize { size, scale_factor } => {
                 if self.is_editor_open.load(Ordering::SeqCst) {

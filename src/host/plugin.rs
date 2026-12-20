@@ -5,22 +5,49 @@
 
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper};
 
-use super::com::{guid, EditQueue, Handler, HostApp, MemStream, ParamChanges};
+use super::com::{guid, EditQueue, Handler, HostApp, MemStream, ParamChanges, Waker, LATENCY_FLAG, RELOAD_FLAGS};
 use super::module::{self, Module};
+
+/// How the host runs VoxChain right now; hosted plugins get the same (an export is `Offline`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostMode {
+    #[default]
+    Realtime,
+    Prefetch,
+    Offline,
+}
+
+impl HostMode {
+    fn vst3(self) -> i32 {
+        (match self {
+            HostMode::Realtime => ProcessModes_::kRealtime,
+            HostMode::Prefetch => ProcessModes_::kPrefetch,
+            HostMode::Offline => ProcessModes_::kOffline,
+        }) as i32
+    }
+
+    fn from_u8(v: u8) -> HostMode {
+        match v {
+            1 => HostMode::Prefetch,
+            2 => HostMode::Offline,
+            _ => HostMode::Realtime,
+        }
+    }
+}
 
 pub struct Instance {
     pub name: String,
     pub vendor: String,
     pub cid: [u8; 16],
     pub path: PathBuf,
-    pub module: Arc<Module>,
     pub component: ComPtr<IComponent>,
     pub processor: ComPtr<IAudioProcessor>,
     pub controller: Option<ComPtr<IEditController>>,
@@ -35,6 +62,13 @@ pub struct Instance {
     pub in_buses: Vec<usize>,
     pub out_buses: Vec<usize>,
     active: AtomicBool,
+    processing: AtomicBool,
+    /// sample rate and mode of the current activation
+    setup: Mutex<Option<(f64, HostMode)>>,
+    mode: AtomicU8,
+    wake: Arc<Mutex<Option<Waker>>>,
+    /// last field: the library has to outlive all of the plugin's objects above
+    pub module: Arc<Module>,
 }
 
 // All COM objects of a VST3 plugin may be called from several threads by contract
@@ -74,7 +108,8 @@ impl Instance {
         let edits = Arc::new(EditQueue::default());
         let dirty = Arc::new(AtomicBool::new(false));
         let restart = Arc::new(AtomicU32::new(0));
-        let handler = ComWrapper::new(Handler { edits: edits.clone(), dirty: dirty.clone(), restart: restart.clone() });
+        let wake = Arc::new(Mutex::new(None));
+        let handler = ComWrapper::new(Handler { edits: edits.clone(), dirty: dirty.clone(), restart: restart.clone(), wake: wake.clone() });
 
         // from here on Drop cleans up
         let mut inst = Instance {
@@ -82,7 +117,6 @@ impl Instance {
             vendor: class.vendor.clone(),
             cid: class.cid,
             path: path.to_path_buf(),
-            module,
             component,
             processor,
             controller: None,
@@ -96,6 +130,11 @@ impl Instance {
             in_buses: Vec::new(),
             out_buses: Vec::new(),
             active: AtomicBool::new(false),
+            processing: AtomicBool::new(false),
+            setup: Mutex::new(None),
+            mode: AtomicU8::new(0),
+            wake,
+            module,
         };
         inst.setup_controller();
         inst.setup_buses()?;
@@ -133,12 +172,14 @@ impl Instance {
                     self.connection = Some((a, b));
                 }
             }
-            // controller starts from the processor's current state
-            let s = MemStream::with_data(Vec::new());
-            let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-            if self.component.getState(sp) == kResultOk {
-                s.rewind();
-                ctrl.setComponentState(sp);
+            // a separate controller starts from the processor's current state
+            if self.separate_controller {
+                let s = MemStream::with_data(Vec::new());
+                let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+                if self.component.getState(sp) == kResultOk {
+                    s.rewind();
+                    ctrl.setComponentState(sp);
+                }
             }
         }
     }
@@ -209,34 +250,91 @@ impl Instance {
         Ok(())
     }
 
-    /// Prepares for processing. Safe to call again (sample rate change).
+    /// Runs `f` and forgets the restart requests the plugin makes meanwhile: they answer our own
+    /// calls (a plugin that re-reports its latency on every activation would otherwise restart
+    /// VoxChain, which re-activates the plugin, and so on). Requests made before stay, the
+    /// latency too: not every caller reads it again (setProcessing, the host's reset), and the
+    /// audio thread reads it once more at worst.
+    fn quietly<R>(&self, f: impl FnOnce() -> R) -> R {
+        let before = self.restart.swap(0, Ordering::AcqRel);
+        let r = f();
+        self.restart.store(before, Ordering::Release);
+        r
+    }
+
+    /// Forgets every restart request made so far (right after VoxChain set the plugin up).
+    pub fn swallow_restart(&self) {
+        self.restart.store(0, Ordering::Release);
+    }
+
+    /// Prepares for processing and starts it. Safe to call again (sample rate change).
     pub fn activate(&self, sample_rate: f64, max_block: usize) -> Result<(), String> {
-        self.deactivate();
-        unsafe {
-            let mut setup = ProcessSetup {
-                processMode: ProcessModes_::kRealtime as i32,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
-                maxSamplesPerBlock: max_block as i32,
-                sampleRate: sample_rate,
-            };
-            if self.processor.setupProcessing(&mut setup) != kResultOk {
-                return Err("Plugin lehnt die Sample-Rate ab".into());
-            }
-            if self.component.setActive(1) != kResultOk {
-                return Err("Plugin lässt sich nicht aktivieren".into());
-            }
-            self.processor.setProcessing(1);
-        }
-        self.active.store(true, Ordering::Release);
+        self.activate_with(sample_rate, max_block, HostMode::Realtime)?;
+        self.set_processing(true);
         Ok(())
+    }
+
+    /// `setupProcessing` + `setActive(true)`; processing is started separately.
+    pub fn activate_with(&self, sample_rate: f64, max_block: usize, mode: HostMode) -> Result<(), String> {
+        self.quietly(|| {
+            self.deactivate();
+            unsafe {
+                let mut setup = ProcessSetup {
+                    processMode: mode.vst3(),
+                    symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+                    maxSamplesPerBlock: max_block as i32,
+                    sampleRate: sample_rate,
+                };
+                if self.processor.setupProcessing(&mut setup) != kResultOk {
+                    return Err("Plugin lehnt die Sample-Rate ab".to_string());
+                }
+                if self.component.setActive(1) != kResultOk {
+                    return Err("Plugin lässt sich nicht aktivieren".to_string());
+                }
+            }
+            self.mode.store(mode as u8, Ordering::Relaxed);
+            *self.setup.lock() = Some((sample_rate, mode));
+            self.active.store(true, Ordering::Release);
+            Ok(())
+        })
+    }
+
+    /// Whether the plugin is active for exactly this sample rate and mode.
+    pub fn is_active_at(&self, sample_rate: f64, mode: HostMode) -> bool {
+        self.is_active() && *self.setup.lock() == Some((sample_rate, mode))
+    }
+
+    /// `setProcessing`, only when the state changes. Any thread.
+    pub fn set_processing(&self, on: bool) {
+        if !self.is_active() || self.processing.load(Ordering::Acquire) == on {
+            return;
+        }
+        self.quietly(|| unsafe {
+            self.processor.setProcessing(on as TBool);
+        });
+        self.processing.store(on, Ordering::Release);
+    }
+
+    /// Clears the plugin's audio memory (reverb tails, delay lines): processing off and on again,
+    /// which VST3 plugins treat as a reset. Any thread.
+    pub fn reset_processing(&self) {
+        if self.is_active() && self.processing.load(Ordering::Acquire) {
+            self.quietly(|| unsafe {
+                self.processor.setProcessing(0);
+                self.processor.setProcessing(1);
+            });
+        }
     }
 
     pub fn deactivate(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
             unsafe {
-                self.processor.setProcessing(0);
+                if self.processing.swap(false, Ordering::AcqRel) {
+                    self.processor.setProcessing(0);
+                }
                 self.component.setActive(0);
             }
+            *self.setup.lock() = None;
         }
     }
 
@@ -244,18 +342,37 @@ impl Instance {
         self.active.load(Ordering::Acquire)
     }
 
+    pub fn is_processing(&self) -> bool {
+        self.processing.load(Ordering::Acquire)
+    }
+
     pub fn latency(&self) -> u32 {
         unsafe { self.processor.getLatencySamples() }
     }
 
-    /// (processor state, controller state)
+    /// Whether the plugin asked to be set up again (`kIoChanged`/`kReloadComponent`); clears it.
+    pub fn take_reload(&self) -> bool {
+        self.restart.fetch_and(!RELOAD_FLAGS, Ordering::AcqRel) & RELOAD_FLAGS != 0
+    }
+
+    /// Called (from the plugin's thread) when it asks for something the main thread must do.
+    pub fn set_waker(&self, wake: Option<Waker>) {
+        *self.wake.lock() = wake;
+    }
+
+    pub fn is_single_component(&self) -> bool {
+        self.controller.is_some() && !self.separate_controller
+    }
+
+    /// (processor state, controller state). A single-component plugin (processor and controller
+    /// are one object) has its whole state in the first part.
     pub fn get_state(&self) -> (Vec<u8>, Vec<u8>) {
         unsafe {
             let cs = MemStream::with_data(Vec::new());
             let ok = self.component.getState(cs.as_com_ref::<IBStream>().unwrap().as_ptr()) == kResultOk;
             let comp = if ok { cs.data() } else { Vec::new() };
             let mut ctrl = Vec::new();
-            if let Some(c) = &self.controller {
+            if let Some(c) = self.controller.as_ref().filter(|_| self.separate_controller) {
                 let ks = MemStream::with_data(Vec::new());
                 if c.getState(ks.as_com_ref::<IBStream>().unwrap().as_ptr()) == kResultOk {
                     ctrl = ks.data();
@@ -271,13 +388,13 @@ impl Instance {
                 let s = MemStream::with_data(comp.to_vec());
                 let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
                 self.component.setState(sp);
-                if let Some(c) = &self.controller {
+                if let Some(c) = self.controller.as_ref().filter(|_| self.separate_controller) {
                     s.rewind();
                     c.setComponentState(sp);
                 }
             }
             if !ctrl.is_empty() {
-                if let Some(c) = &self.controller {
+                if let Some(c) = self.controller.as_ref().filter(|_| self.separate_controller) {
                     let s = MemStream::with_data(ctrl.to_vec());
                     c.setState(s.as_com_ref::<IBStream>().unwrap().as_ptr());
                 }
@@ -326,6 +443,8 @@ pub struct Processor {
     pub inst: Arc<Instance>,
     /// latency as last reported by the plugin (read by the slot manager)
     pub latency: Arc<AtomicU32>,
+    /// set when the plugin's own window changed its state (VoxChain tells the host)
+    pub dirty_sink: Option<Arc<AtomicBool>>,
     max: usize,
     in_bufs: Vec<Vec<Vec<f32>>>,
     out_bufs: Vec<Vec<Vec<f32>>>,
@@ -338,6 +457,12 @@ pub struct Processor {
     out_changes: ComWrapper<ParamChanges>,
     /// test helper: pass the main input bus alone, like a host that leaves the sidechain out
     main_input_only: bool,
+    /// the input of the last blocks (ring), so a bypassed slot can delay its signal by the
+    /// plugin's latency: switching bypass then doesn't change VoxChain's latency
+    dry: Vec<[f32; 2]>,
+    dry_pos: usize,
+    /// the last block was bypassed: the plugin was not called and still holds old audio
+    was_bypassed: bool,
 }
 
 // Only ever used by one thread at a time (behind the slot's mutex).
@@ -367,10 +492,15 @@ impl Processor {
         };
         let in_abb = abb(&mut in_ptrs, true);
         let out_abb = abb(&mut out_ptrs, false);
-        let latency = Arc::new(AtomicU32::new(inst.latency()));
+        let lat = inst.latency();
+        let latency = Arc::new(AtomicU32::new(lat));
+        // room for the latency plus one block; more than a second is rare, so that is the minimum
+        // (a plugin that later reports more than fits is delayed by as much as fits)
+        let ring = (lat as usize + max_block).max(1 << 16);
         Processor {
             inst,
             latency,
+            dirty_sink: None,
             max: max_block,
             in_bufs,
             out_bufs,
@@ -381,7 +511,47 @@ impl Processor {
             in_changes: ParamChanges::new(64),
             out_changes: ParamChanges::new(64),
             main_input_only: false,
+            dry: vec![[0.0; 2]; ring],
+            dry_pos: 0,
+            was_bypassed: false,
         }
+    }
+
+    /// Picks up what the plugin reported since the last block: a new latency, a changed state.
+    fn poll_plugin(&mut self) {
+        if self.inst.restart.load(Ordering::Relaxed) & LATENCY_FLAG != 0
+            && self.inst.restart.fetch_and(!LATENCY_FLAG, Ordering::AcqRel) & LATENCY_FLAG != 0
+        {
+            self.latency.store(self.inst.latency(), Ordering::Relaxed);
+        }
+        if self.inst.dirty.load(Ordering::Relaxed) && self.inst.dirty.swap(false, Ordering::AcqRel) {
+            if let Some(d) = &self.dirty_sink {
+                d.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Bypassed slot: the input comes out delayed by the plugin's latency.
+    pub fn process_bypassed(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.poll_plugin();
+        self.was_bypassed = true;
+        let n = l.len().min(r.len());
+        let cap = self.dry.len();
+        let lat = (self.latency.load(Ordering::Relaxed) as usize).min(cap - 1);
+        for k in 0..n {
+            let w = (self.dry_pos + k) % cap;
+            self.dry[w] = [l[k], r[k]];
+            let [a, b] = self.dry[(w + cap - lat) % cap];
+            l[k] = a;
+            r[k] = b;
+        }
+        self.dry_pos = (self.dry_pos + n) % cap;
+    }
+
+    /// Host reset (stop, loop, jump): the plugin and the bypass delay forget the old audio.
+    pub fn reset(&mut self) {
+        self.inst.reset_processing();
+        self.dry.iter_mut().for_each(|v| *v = [0.0; 2]);
     }
 
     /// Test helper: audio for the first auxiliary (sidechain) input of the next process calls.
@@ -408,6 +578,16 @@ impl Processor {
         if n == 0 || !self.inst.is_active() {
             return;
         }
+        // back from bypass: what the plugin buffered before (delay lines, a reverb tail) is old
+        if std::mem::take(&mut self.was_bypassed) {
+            self.inst.reset_processing();
+        }
+        // keep the bypass delay filled, so switching to bypass continues smoothly
+        let cap = self.dry.len();
+        for k in 0..n {
+            self.dry[(self.dry_pos + k) % cap] = [l[k], r[k]];
+        }
+        self.dry_pos = (self.dry_pos + n) % cap;
         let main_in = self.inst.in_buses.first().copied().unwrap_or(0);
         if main_in == 1 {
             for i in 0..n {
@@ -420,6 +600,7 @@ impl Processor {
 
         self.in_changes.clear();
         let changes = &self.in_changes;
+        // what doesn't fit into this block's 64 queues follows in the next block
         self.inst.edits.drain(|id, v| changes.add(id, v));
         self.out_changes.clear();
 
@@ -446,10 +627,12 @@ impl Processor {
         ctx.timeSigNumerator = num;
         ctx.timeSigDenominator = den;
         state |= ProcessContext_::StatesAndFlags_::kTimeSigValid;
-        ctx.state = state as u32;
+        #[allow(clippy::unnecessary_cast)] // the flags are i32 on Windows
+        let state = state as u32;
+        ctx.state = state;
 
         let mut data = ProcessData {
-            processMode: ProcessModes_::kRealtime as i32,
+            processMode: HostMode::from_u8(self.inst.mode.load(Ordering::Relaxed)).vst3(),
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             numSamples: n as i32,
             numInputs: if self.main_input_only { self.in_abb.len().min(1) } else { self.in_abb.len() } as i32,
@@ -464,10 +647,7 @@ impl Processor {
         };
         let ok = unsafe { self.inst.processor.process(&mut data) } == kResultOk;
 
-        let flags = self.inst.restart.swap(0, Ordering::AcqRel);
-        if flags & RestartFlags_::kLatencyChanged as u32 != 0 {
-            self.latency.store(self.inst.latency(), Ordering::Relaxed);
-        }
+        self.poll_plugin();
         if !ok {
             return; // keep the dry signal
         }

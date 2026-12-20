@@ -585,6 +585,21 @@ pub enum KnobLabel {
 /// Knob for any parameter: drag up/down (Shift = fine), wheel, double-click = default.
 /// Stepped parameters (modes, sync values) also step with a click.
 pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, enabled: bool, d: f32, mode: KnobLabel) -> Response {
+    knob_with(ui, setter, p, label, enabled, d, mode, None)
+}
+
+/// [`knob`] with its own value text, made from the plain value ("+12", "Aus").
+#[allow(clippy::too_many_arguments)]
+pub fn knob_with<P: Param>(
+    ui: &mut Ui,
+    setter: &ParamSetter,
+    p: &P,
+    label: &str,
+    enabled: bool,
+    d: f32,
+    mode: KnobLabel,
+    text: Option<&dyn Fn(P::Plain) -> String>,
+) -> Response {
     let label_h = if mode == KnobLabel::Always { 31.0 } else { 16.0 };
     let w = (d + 26.0).min(ui.available_width().max(d + 4.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(w, d + 5.0 + label_h), Sense::click_and_drag());
@@ -618,8 +633,8 @@ pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, ena
         setter.end_set_parameter(p);
     };
     match steps {
-        // the second click of a double-click does not step again
-        Some(n) if n > 0 && resp.clicked() && !resp.double_clicked() => {
+        // every click steps, also the second one of a fast series (no double-click action here)
+        Some(n) if n > 0 && resp.clicked() => {
             let cur = (norm * n as f32).round() as usize;
             set_step((cur + 1) % (n + 1), n);
         }
@@ -664,22 +679,41 @@ pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, ena
     let norm = p.unmodulated_normalized_value();
     rubber(&painter, c, d * 0.5, norm, enabled);
     let touched = resp.hovered() || resp.dragged();
-    let value = p.normalized_value_to_string(norm, true);
+    // formatted only when shown (most knobs show their name)
+    let value = || match text {
+        Some(f) => f(p.preview_plain(norm)),
+        None => de_decimal(&p.normalized_value_to_string(norm, true)),
+    };
     let y = rect.top() + d + 5.0 + 7.0;
     let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, 0.5) };
     match mode {
         KnobLabel::Hover if touched => {
-            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, value, bold(12.0), CANDY_LIGHT);
+            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, value(), bold(12.0), CANDY_LIGHT);
         }
         KnobLabel::Hover => {
             painter.text(pos2(c.x, y), Align2::CENTER_CENTER, label, body(12.0), name_col);
         }
         KnobLabel::Always => {
             painter.text(pos2(c.x, y), Align2::CENTER_CENTER, label, body(12.0), name_col);
-            painter.text(pos2(c.x, y + 15.0), Align2::CENTER_CENTER, value, bold(12.0), if touched { CANDY_LIGHT } else { TEXT });
+            painter.text(pos2(c.x, y + 15.0), Align2::CENTER_CENTER, value(), bold(12.0), if touched { CANDY_LIGHT } else { TEXT });
         }
     }
     resp
+}
+
+/// German decimal comma: "5.0 ms" -> "5,0 ms" (only points between two digits).
+pub fn de_decimal(s: &str) -> String {
+    let b = s.as_bytes();
+    s.char_indices()
+        .map(|(i, ch)| {
+            let digit = |j: Option<usize>| j.and_then(|j| b.get(j)).is_some_and(|c| c.is_ascii_digit());
+            if ch == '.' && digit(i.checked_sub(1)) && digit(Some(i + 1)) {
+                ','
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 /// Recessed pill with an LED (module on/off, plugin bypass). The caller handles the click.
@@ -695,8 +729,29 @@ pub fn led_pill(painter: &Painter, rect: Rect, on: bool, base: Color32, hover: b
     let r = rect.height() * 0.5;
     painter.rect_filled(rect, cr(r), over(base, SHADE, 0.45));
     inner_shadow(painter, rect, r, rgb(12, 4, 36), 0.8);
-    let lr = (rect.height() * 0.23).max(3.0);
-    let c = rect.center();
+    led(painter, rect.center(), (rect.height() * 0.23).max(3.0), on);
+    if hover {
+        painter.rect_stroke(rect, cr(r), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.30)), StrokeKind::Inside);
+    }
+}
+
+/// The same recessed pill with the LED on the left and a short text ("Stack", "+2,5 dB").
+pub fn led_text_pill(painter: &Painter, rect: Rect, on: bool, base: Color32, hover: bool, text: &str) {
+    let r = rect.height() * 0.5;
+    painter.rect_filled(rect, cr(r), over(base, SHADE, 0.45));
+    inner_shadow(painter, rect, r, rgb(12, 4, 36), 0.8);
+    let lr = (rect.height() * 0.2).max(2.5);
+    let c = pos2(rect.left() + r, rect.center().y);
+    led(painter, c, lr, on);
+    let tx = (c.x + lr + rect.right() - r * 0.6) * 0.5;
+    painter.text(pos2(tx, rect.center().y), Align2::CENTER_CENTER, text, bold(11.0), if on { TEXT } else { TEXT_FAINT });
+    if hover {
+        painter.rect_stroke(rect, cr(r), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.30)), StrokeKind::Inside);
+    }
+}
+
+/// Candy LED with glow (on) or a dark dot (off).
+fn led(painter: &Painter, c: Pos2, lr: f32, on: bool) {
     if on {
         for (k, a) in [(2.4, 0.10), (1.8, 0.18), (1.35, 0.30)] {
             painter.circle_filled(c, lr * k, with_alpha(CANDY, a));
@@ -705,9 +760,6 @@ pub fn led_pill(painter: &Painter, rect: Rect, on: bool, base: Color32, hover: b
         painter.circle_filled(c + vec2(-lr * 0.3, -lr * 0.3), lr * 0.35, with_alpha(Color32::WHITE, 0.55));
     } else {
         painter.circle_filled(c, lr, LED_OFF);
-    }
-    if hover {
-        painter.rect_stroke(rect, cr(r), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.30)), StrokeKind::Inside);
     }
 }
 
@@ -812,4 +864,15 @@ pub fn apply_visuals(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Heading, bold(18.0));
         s.text_styles.insert(egui::TextStyle::Small, body(11.5));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn decimal_comma_only_between_digits() {
+        assert_eq!(super::de_decimal("5.0 ms"), "5,0 ms");
+        assert_eq!(super::de_decimal("-3.5 dB"), "-3,5 dB");
+        assert_eq!(super::de_decimal("1/8D"), "1/8D");
+        assert_eq!(super::de_decimal("Liste..."), "Liste...");
+    }
 }

@@ -1,11 +1,28 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.3
+Version 1.4
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.4
+- Stack: zwei gepitchte Layer deiner Stimme (Oktave, Quinte, Harmonien
+  in der Tonart) für den geschichteten Digicore-Sound
+- Auto-Level: gleicht schwankende Vocals vor dem Kompressor aus
+- Throw: am Phrasenende geht das Delay (oder der Hall) auf und klingt
+  länger nach; Reverse-Delay für Intros und Outros
+- Sättigung: neu Fuzz (Rage-Verzerrung) und Bitcrush (Lo-Fi)
+- De-Breath im Gate macht Atmer leiser
+- Tune: REC-Modus mit ca. 14 ms Latenz zum Einsingen, Stimmton für Beats,
+  die nicht auf 440 Hz gestimmt sind
+- Die Analyse erkennt Harmonisch Moll und die Stimmung des Beats; KI und
+  Presets kennen alle neuen Funktionen
+- Behoben: Plugin öffnete sich 100x / Lag (Fokus, Neustart-Schleife,
+  Fenstergröße), Digicore zu leise (Pitch + Formant), Mono-Vocals und
+  Mono-Beat im Sidechain
+- Stürzt VoxChain ab, steht der Grund in %APPDATA%\VoxChain\absturz.log
 
 NEU IN 1.3
 - Tune neu gebaut, angelehnt an Auto-Tune Pro:
@@ -108,8 +125,8 @@ API (automatisch):
   - ⚙ → API-Key eintragen (Key gibt's auf platform.claude.com).
   - Dann reicht „Chain bauen“ (oder Enter), alles passiert im Plugin.
   - Die API wird GETRENNT vom Abo abgerechnet (meist ein paar Cent pro
-    Chain). Max-, Ultra- und Team-Pläne enthalten monatliche API-Credits,
-    der Pro-Plan nicht.
+    Chain). Ob dein Claude-Plan API-Guthaben enthält, steht in der Hilfe
+    von Anthropic: support.claude.com
   - Der Key wird nur lokal auf deinem PC gespeichert, nicht im FL-Projekt.
 
 
@@ -175,8 +192,8 @@ Meine Plugins (für die KI):
 
 6. PRESETS
 ----------
-- Werks-Presets: nach Sound benannt (Trap Hard-Tune, Dreamy Melodic,
-  Pitched-Up Digicore …).
+- Werks-Presets: nach Sound benannt (Trap Hard-Tune Lead, Dreamy Melodic,
+  Pitched-Up Digicore …). „Neutral (Reset)“ stellt alles auf Anfang.
 - Lucy Bedroque · Fête de la Vanille: EP-Sound plus ein Preset pro Song.
 - che: MARCELINE, BA$$, Tell U Sum.
 - Pz': Havana.
@@ -245,6 +262,15 @@ Pitch & Formant (im Tune-Modul):
 - Schriften „Chakra Petch“ (The Chakra Petch Project Authors) und „VT323“
   (The VT323 Project Authors), SIL Open Font License 1.1
   (siehe Lizenzen\OFL-ChakraPetch.txt und Lizenzen\OFL-VT323.txt).
-- Verwendet Open-Source-Bibliotheken mit freizügigen Lizenzen
-  (u. a. nice-plug, egui, serde, ureq, realfft, vst3, libloading).
+- Verwendet Open-Source-Bibliotheken (u. a. nice-plug, egui, serde, ureq,
+  realfft, vst3, libloading) unter MIT, Apache-2.0, ISC, BSD-3-Clause,
+  BSL-1.0, Zlib, Unicode-3.0, CDLA-Permissive-2.0 und MPL-2.0. Liste aller
+  Bibliotheken: Lizenzen\Drittanbieter.txt, die Lizenztexte stehen in
+  Lizenzen\Lizenztexte.txt.
+- Die Oberflächen-Bibliothek egui bringt die Schriften Ubuntu Light
+  (Ubuntu Font Licence 1.0), Noto Emoji (SIL Open Font License 1.1), Hack
+  (MIT/Bitstream Vera) und emoji-icon-font (MIT) mit, siehe
+  Lizenzen\egui-Schrift-*.txt.
+- Die Bibliothek option-ext steht unter der Mozilla Public License 2.0,
+  ihr Quellcode: https://github.com/soc/option-ext
 - Quellcode: https://github.com/Simpsi/voxchain_ai

@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::thread::ThreadId;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use vst3::Steinberg::*;
 use vst3::{ComPtr, Interface};
 
@@ -39,9 +40,70 @@ impl ClassInfo {
     }
 }
 
-fn cache() -> &'static Mutex<HashMap<PathBuf, Arc<Module>>> {
-    static C: OnceLock<Mutex<HashMap<PathBuf, Arc<Module>>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashMap::new()))
+fn cache() -> &'static OnceMap<Arc<Module>> {
+    static C: OnceLock<OnceMap<Arc<Module>>> = OnceLock::new();
+    C.get_or_init(OnceMap::new)
+}
+
+/// A library: loaded, or being loaded by a thread.
+enum Entry<T> {
+    Loading(ThreadId),
+    Ready(T),
+}
+
+/// Loads each key once. The lock is held only to look up and insert, never while plugin code
+/// runs: `LoadLibrary`, `InitDll` and `GetPluginFactory` may run a message loop (a licence
+/// prompt), another VoxChain instance on the same thread may load meanwhile, and parking_lot
+/// locks are not re-entrant (that froze the host).
+struct OnceMap<T> {
+    map: Mutex<HashMap<PathBuf, Entry<T>>>,
+    done: Condvar,
+}
+
+impl<T: Clone> OnceMap<T> {
+    fn new() -> Self {
+        OnceMap { map: Mutex::new(HashMap::new()), done: Condvar::new() }
+    }
+
+    fn get_or_load(&self, key: PathBuf, load: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let me = std::thread::current().id();
+        let mut map = self.map.lock();
+        loop {
+            match map.get(&key) {
+                Some(Entry::Ready(v)) => return Ok(v.clone()),
+                // the same library again from inside its own initialisation
+                Some(Entry::Loading(t)) if *t == me => return Err("Plugin wird gerade geladen, bitte gleich noch einmal".into()),
+                // another thread loads it: wait (the entry points run only once per library)
+                Some(Entry::Loading(_)) => self.done.wait(&mut map),
+                None => break,
+            }
+        }
+        map.insert(key.clone(), Entry::Loading(me));
+        drop(map);
+
+        /// Ends the loading state, also on a panic; a failed load is tried again next time.
+        struct Pending<'a, T> {
+            m: &'a OnceMap<T>,
+            key: PathBuf,
+        }
+        impl<T> Drop for Pending<'_, T> {
+            fn drop(&mut self) {
+                let mut map = self.m.map.lock();
+                if matches!(map.get(&self.key), Some(Entry::Loading(_))) {
+                    map.remove(&self.key);
+                }
+                drop(map);
+                self.m.done.notify_all();
+            }
+        }
+        let pending = Pending { m: self, key };
+        let r = load();
+        if let Ok(v) = &r {
+            self.map.lock().insert(pending.key.clone(), Entry::Ready(v.clone()));
+        }
+        drop(pending);
+        r
+    }
 }
 
 /// The binary inside a bundle (`X.vst3/Contents/<arch>/X.vst3|.so`), or the path itself.
@@ -75,17 +137,24 @@ pub fn binary_path(path: &Path) -> PathBuf {
     direct
 }
 
+/// Cache key: the binary's real path, so a bundle and the binary inside it, or two spellings of
+/// one path, share one module (`InitDll`/`ModuleEntry` must run only once per library).
+fn cache_key(bin: &Path) -> PathBuf {
+    std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf())
+}
+
 /// Loads a module (cached).
 pub fn load(path: &Path) -> Result<Arc<Module>, String> {
-    let key = path.to_path_buf();
-    if let Some(m) = cache().lock().get(&key) {
-        return Ok(m.clone());
-    }
     let bin = binary_path(path);
     if !bin.is_file() {
         return Err(format!("Plugin-Datei nicht gefunden: {}", bin.display()));
     }
-    let lib = unsafe { libloading::Library::new(&bin) }.map_err(|e| format!("Plugin lässt sich nicht laden: {e}"))?;
+    cache().get_or_load(cache_key(&bin), || open_module(path, &bin))
+}
+
+/// Loads the library and runs its entry points (plugin code; no lock held).
+fn open_module(path: &Path, bin: &Path) -> Result<Arc<Module>, String> {
+    let lib = open_library(bin)?;
 
     unsafe {
         #[cfg(windows)]
@@ -110,10 +179,24 @@ pub fn load(path: &Path) -> Result<Arc<Module>, String> {
             .get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory")
             .map_err(|_| "Keine VST3-Datei (GetPluginFactory fehlt)".to_string())?;
         let factory = ComPtr::from_raw(get()).ok_or_else(|| "Plugin liefert keine Factory".to_string())?;
-        let m = Arc::new(Module { path: key.clone(), factory, _lib: lib });
-        cache().lock().insert(key, m.clone());
-        Ok(m)
+        Ok(Arc::new(Module { path: path.to_path_buf(), factory, _lib: lib }))
     }
+}
+
+/// Windows: with the plugin's own folder first in the DLL search path, so helper DLLs that ship
+/// next to the plugin binary are found (`LOAD_WITH_ALTERED_SEARCH_PATH`, needs a full path).
+#[cfg(windows)]
+fn open_library(bin: &Path) -> Result<libloading::Library, String> {
+    use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
+    let full = if bin.is_absolute() { bin.to_path_buf() } else { std::env::current_dir().map(|d| d.join(bin)).unwrap_or_else(|_| bin.to_path_buf()) };
+    unsafe { Library::load_with_flags(&full, LOAD_WITH_ALTERED_SEARCH_PATH) }
+        .map(libloading::Library::from)
+        .map_err(|e| format!("Plugin lässt sich nicht laden: {e}"))
+}
+
+#[cfg(not(windows))]
+fn open_library(bin: &Path) -> Result<libloading::Library, String> {
+    unsafe { libloading::Library::new(bin) }.map_err(|e| format!("Plugin lässt sich nicht laden: {e}"))
 }
 
 impl Module {
@@ -167,5 +250,50 @@ impl Module {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn loads_once_and_a_nested_load_fails_instead_of_freezing() {
+        let m: OnceMap<u32> = OnceMap::new();
+        let a = PathBuf::from("/x/A.vst3");
+        let calls = Cell::new(0);
+        let r = m.get_or_load(a.clone(), || {
+            calls.set(calls.get() + 1);
+            // a message loop inside the plugin's init: another instance wants the same library…
+            let nested = m.get_or_load(a.clone(), || Ok(99));
+            assert!(nested.unwrap_err().contains("gerade geladen"));
+            // …or a different one
+            assert_eq!(m.get_or_load(PathBuf::from("/x/B.vst3"), || Ok(2)), Ok(2));
+            Ok(1)
+        });
+        assert_eq!(r, Ok(1));
+        assert_eq!(m.get_or_load(a, || Ok(5)), Ok(1), "cached");
+        assert_eq!(calls.get(), 1);
+        // a failed load is tried again next time
+        let c = PathBuf::from("/x/C.vst3");
+        assert!(m.get_or_load(c.clone(), || Err("kaputt".into())).is_err());
+        assert_eq!(m.get_or_load(c, || Ok(3)), Ok(3));
+        // another thread waits for a load in progress and gets its result
+        let d = PathBuf::from("/x/D.vst3");
+        let started = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                m.get_or_load(d.clone(), || {
+                    started.wait();
+                    std::thread::sleep(Duration::from_millis(50));
+                    Ok(4)
+                })
+            });
+            started.wait();
+            assert_eq!(m.get_or_load(d.clone(), || Ok(7)), Ok(4));
+            assert_eq!(first.join().unwrap(), Ok(4));
+        });
     }
 }

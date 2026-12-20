@@ -1,3 +1,12 @@
 /target
 /dist
 *.json.tmp
+# raw audio written by the render examples
+*.f32
+# locally built VST3 bundles in the repository root
+/*.vst3
+# debug files split off the Windows DLL (scripts/build-windows.sh writes them to dist/)
+*.dbg
+# editor settings
+.vscode/
+.idea/

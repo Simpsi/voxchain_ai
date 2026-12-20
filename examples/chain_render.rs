@@ -13,11 +13,15 @@ fn main() {
         eprintln!("usage: chain_render in.f32 out.f32 sr chain.json");
         std::process::exit(2);
     }
-    let sr: f32 = a[3].parse().unwrap();
-    let spec: ChainSpec = serde_json::from_str(&std::fs::read_to_string(&a[4]).unwrap()).unwrap();
+    let sr: f32 = a[3].parse().expect("sample rate (3rd argument) must be a number, e.g. 48000");
+    let json = std::fs::read_to_string(&a[4]).expect("cannot read the chain file (4th argument)");
+    let spec: ChainSpec = serde_json::from_str(&json).expect("chain file is not a valid chain (preset/AI answer JSON)");
     let s = spec.sanitized().settings;
     let mut bytes = Vec::new();
-    std::fs::File::open(&a[1]).unwrap().read_to_end(&mut bytes).unwrap();
+    std::fs::File::open(&a[1])
+        .expect("cannot open the input file (1st argument)")
+        .read_to_end(&mut bytes)
+        .expect("cannot read the input file");
     let x: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     let mut dsp = VoxDsp::new(sr);
     dsp.set(&s, 120.0);
@@ -37,9 +41,9 @@ fn main() {
         }
     }
     let out = &out[lat * 2..];
-    let mut f = std::fs::File::create(&a[2]).unwrap();
+    let mut f = std::fs::File::create(&a[2]).expect("cannot create the output file (2nd argument)");
     for v in out {
-        f.write_all(&v.to_le_bytes()).unwrap();
+        f.write_all(&v.to_le_bytes()).expect("cannot write the output file");
     }
     eprintln!("rendered {} frames, latency {}", out.len() / 2, lat);
 }

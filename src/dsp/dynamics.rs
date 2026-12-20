@@ -1,8 +1,20 @@
-//! Dynamics processors: noise gate, de-esser, compressors (FET / opto style) and the
-//! look-ahead output limiter.
+//! Dynamics processors: noise gate with de-breath, de-esser, compressors (FET / opto style),
+//! the look-ahead output limiter and the auto-level rider.
+//!
+//! Parameters that would step audibly (makeup, mix, threshold, drive, ceiling, crossover) glide
+//! per sample; settings given before the first sample (or after `reset()`) apply at once.
 
 use super::biquad::{Biquad, Coeffs};
 use super::util::{db_to_gain, gain_to_db, tc_coeff};
+
+/// Moves `v` towards `t` (one-pole coefficient `c`), snapping when closer than `eps`.
+#[inline]
+fn glide(v: &mut f32, t: f32, c: f32, eps: f32) {
+    *v = t + (*v - t) * c;
+    if (*v - t).abs() < eps {
+        *v = t;
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Gate
@@ -25,6 +37,7 @@ pub struct Gate {
     att: f32,
     rel: f32,
     hold: usize,
+    breath: Breath,
 }
 
 impl Gate {
@@ -43,6 +56,7 @@ impl Gate {
             att: 0.0,
             rel: 0.0,
             hold: 0,
+            breath: Breath::new(sr),
         };
         g.set_params(-50.0, 18.0, 1.0, 40.0, 150.0);
         g
@@ -57,16 +71,34 @@ impl Gate {
         self.hold = (hold_ms.max(0.0) * 0.001 * self.sr) as usize;
     }
 
+    /// De-breath: how far breaths are turned down (0..24 dB, 0 = off, then the gate behaves
+    /// exactly as before).
+    pub fn set_breath(&mut self, breath_db: f32) {
+        self.breath.set_depth(breath_db);
+    }
+
+    /// Current de-breath reduction in dB (<= 0); also part of `gain_reduction_db`.
+    pub fn breath_reduction_db(&self) -> f32 {
+        gain_to_db(self.breath.gain).min(0.0)
+    }
+
+    /// Whether the de-breath currently hears a breath.
+    pub fn breath_detected(&self) -> bool {
+        self.breath.breath
+    }
+
     pub fn reset(&mut self) {
         self.env = 0.0;
         self.gain = 1.0;
         self.open = true;
         self.sc_hp.reset();
+        self.breath.reset();
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let s = self.sc_hp.process(x).abs();
+        let sc = self.sc_hp.process(x);
+        let s = sc.abs();
         self.env = if s > self.env { s } else { s + (self.env - s) * self.env_rel };
         if self.env > self.open_lin {
             self.open = true;
@@ -81,11 +113,157 @@ impl Gate {
         let target = if self.open { 1.0 } else { self.floor };
         let c = if target > self.gain { self.att } else { self.rel };
         self.gain = target + (self.gain - target) * c;
-        x * self.gain
+        let y = x * self.gain;
+        if self.breath.active() {
+            y * self.breath.process(sc)
+        } else {
+            y
+        }
     }
 
+    /// Gate plus de-breath reduction in dB (<= 0).
     pub fn gain_reduction_db(&self) -> f32 {
-        gain_to_db(self.gain).min(0.0)
+        gain_to_db(self.gain * self.breath.gain).min(0.0)
+    }
+}
+
+/// Decisions of the de-breath happen every this many samples.
+const BREATH_TICK: u32 = 32;
+
+/// De-breath: finds breaths and turns them down. A breath is unvoiced (little energy below
+/// 1 kHz, many zero crossings), has its energy mostly between 1 and 6 kHz (sibilants lie
+/// higher), is at least 6 dB quieter than the recent singing but 6 dB above the noise floor,
+/// and lasts longer than 80 ms. No look-ahead and no pitch detection: two one-pole band splits,
+/// a zero-crossing rate and the levels; the gain goes down in 10 ms and back up in 60 ms.
+struct Breath {
+    sr: f32,
+    /// gain for breaths (1 = off)
+    depth: f32,
+    gain: f32,
+    down: f32,
+    up: f32,
+    lp1: f32,
+    lp2: f32,
+    c1: f32,
+    c2: f32,
+    e_low: f32,
+    e_mid: f32,
+    e_high: f32,
+    e_c: f32,
+    zc: f32,
+    zc_c: f32,
+    pos: bool,
+    tick: u32,
+    /// loudest recent singing (dB), decays 1.5 dB/s
+    voiced_db: f32,
+    voiced_decay: f32,
+    /// noise floor (dB): follows dips at once, creeps up 4 dB/s while nothing is sung
+    floor_db: f32,
+    floor_rise: f32,
+    /// decisions in a row that looked like a breath
+    run: u32,
+    min_run: u32,
+    breath: bool,
+}
+
+impl Breath {
+    fn new(sr: f32) -> Self {
+        let tick_s = BREATH_TICK as f32 / sr;
+        let pole = |hz: f32| 1.0 - (-2.0 * std::f32::consts::PI * hz / sr).exp();
+        Self {
+            sr,
+            depth: 1.0,
+            gain: 1.0,
+            down: tc_coeff(10.0, sr),
+            up: tc_coeff(60.0, sr),
+            lp1: 0.0,
+            lp2: 0.0,
+            c1: pole(1000.0),
+            c2: pole(6000.0),
+            e_low: 0.0,
+            e_mid: 0.0,
+            e_high: 0.0,
+            e_c: 1.0 - tc_coeff(15.0, sr),
+            zc: 0.0,
+            zc_c: 1.0 - tc_coeff(20.0, sr),
+            pos: false,
+            tick: 0,
+            voiced_db: -120.0,
+            voiced_decay: 1.5 * tick_s,
+            floor_db: -90.0,
+            floor_rise: 4.0 * tick_s,
+            run: 0,
+            min_run: (0.080 / tick_s) as u32,
+            breath: false,
+        }
+    }
+
+    fn set_depth(&mut self, db: f32) {
+        self.depth = db_to_gain(-db.clamp(0.0, 24.0));
+    }
+
+    #[inline]
+    fn active(&self) -> bool {
+        self.depth < 1.0 || self.gain < 1.0
+    }
+
+    fn reset(&mut self) {
+        let depth = self.depth;
+        *self = Self::new(self.sr);
+        self.depth = depth;
+    }
+
+    /// `s`: the gate's high-passed side chain. Returns the de-breath gain.
+    #[inline]
+    fn process(&mut self, s: f32) -> f32 {
+        self.lp1 += (s - self.lp1) * self.c1;
+        self.lp2 += (s - self.lp2) * self.c2;
+        let (lo, mid, hi) = (self.lp1, self.lp2 - self.lp1, s - self.lp2);
+        self.e_low += (lo * lo - self.e_low) * self.e_c;
+        self.e_mid += (mid * mid - self.e_mid) * self.e_c;
+        self.e_high += (hi * hi - self.e_high) * self.e_c;
+        let pos = s > 0.0;
+        let crossed = if pos != self.pos { 1.0 } else { 0.0 };
+        self.zc += (crossed - self.zc) * self.zc_c;
+        self.pos = pos;
+        self.tick += 1;
+        if self.tick >= BREATH_TICK {
+            self.tick = 0;
+            self.decide();
+        }
+        let t = if self.breath { self.depth } else { 1.0 };
+        let c = if t < self.gain { self.down } else { self.up };
+        self.gain = t + (self.gain - t) * c;
+        if (self.gain - t).abs() < 1e-6 {
+            self.gain = t;
+        }
+        self.gain
+    }
+
+    fn decide(&mut self) {
+        let lvl = 10.0 * (self.e_low + self.e_mid + self.e_high + 1e-14).log10();
+        let voiced = self.e_low > self.e_mid;
+        let sibilant = self.e_high > self.e_mid;
+        self.voiced_db -= self.voiced_decay;
+        if voiced && lvl > self.voiced_db {
+            self.voiced_db = lvl;
+        }
+        if lvl < self.floor_db {
+            self.floor_db = lvl;
+        } else if !voiced {
+            self.floor_db += self.floor_rise;
+        }
+        let unvoiced = self.e_low < 0.7 * self.e_mid && self.zc * self.sr > 2000.0;
+        if voiced || sibilant || lvl > self.voiced_db - 6.0 {
+            // singing, an ess or something loud: never a breath, let go at once
+            self.run = 0;
+        } else if unvoiced && lvl > self.floor_db + 6.0 {
+            self.run = (self.run + 1).min(self.min_run + 30);
+        } else {
+            // unclear for a moment: keep a breath going for up to 20 ms
+            self.run = self.run.saturating_sub(1);
+        }
+        self.breath = self.run >= self.min_run;
     }
 }
 
@@ -95,11 +273,17 @@ impl Gate {
 
 /// Split-band de-esser: only the band above `freq` is turned down when sibilance exceeds the
 /// threshold. Transparent (exact reconstruction) when no reduction is applied.
+///
+/// Detection is absolute by default (presets keep their sound). `set_relative(true)` compares
+/// the sibilance band with the whole signal instead, so the input gain no longer matters; the
+/// threshold then reads 20 dB higher (default -32 dB: the band may come within 12 dB of the
+/// whole signal), and passages below -60 dBFS are left alone.
 pub struct DeEsser {
     sr: f32,
     lp: [Biquad; 2],
     hp: [Biquad; 2],
     env: f32,
+    env_full: f32,
     env_att: f32,
     env_rel: f32,
     gr_db: f32,
@@ -107,11 +291,19 @@ pub struct DeEsser {
     gr_rel: f32,
     thresh_db: f32,
     range_db: f32,
+    /// crossover now and its target: glides in log space, coefficients every 16 samples
     freq: f32,
+    freq_t: f32,
+    ftick: u32,
+    fglide: f32,
+    relative: bool,
+    fresh: bool,
 }
 
 impl DeEsser {
     const RATIO: f32 = 5.0;
+    /// Relative detection: the threshold is read this much higher.
+    const REL_OFFSET_DB: f32 = 20.0;
 
     pub fn new(sr: f32) -> Self {
         Self {
@@ -119,6 +311,7 @@ impl DeEsser {
             lp: [Biquad::new(Coeffs::lowpass(sr, 6500.0, 0.707)); 2],
             hp: [Biquad::new(Coeffs::highpass(sr, 6500.0, 0.707)); 2],
             env: 0.0,
+            env_full: 0.0,
             env_att: tc_coeff(0.3, sr),
             env_rel: tc_coeff(40.0, sr),
             gr_db: 0.0,
@@ -127,31 +320,62 @@ impl DeEsser {
             thresh_db: -30.0,
             range_db: 8.0,
             freq: 6500.0,
+            freq_t: 6500.0,
+            ftick: 0,
+            fglide: (-16.0 / (0.020 * sr)).exp(),
+            relative: false,
+            fresh: true,
         }
     }
 
     pub fn set_params(&mut self, freq: f32, thresh_db: f32, range_db: f32) {
-        if (freq - self.freq).abs() > 1.0 {
-            self.freq = freq;
-            // Linkwitz-Riley 4th order split: low + high sum to an all-pass, both bands in phase
-            let lp = Coeffs::lowpass(self.sr, freq, 0.707);
-            let hp = Coeffs::highpass(self.sr, freq, 0.707);
-            self.lp.iter_mut().for_each(|b| b.set(lp));
-            self.hp.iter_mut().for_each(|b| b.set(hp));
+        self.freq_t = freq.max(20.0);
+        if self.fresh && self.freq != self.freq_t {
+            self.freq = self.freq_t;
+            self.set_split();
         }
         self.thresh_db = thresh_db;
         self.range_db = range_db.max(0.0);
     }
 
+    /// Relative (level-independent) detection on/off; see the type's documentation.
+    pub fn set_relative(&mut self, on: bool) {
+        self.relative = on;
+    }
+
+    fn set_split(&mut self) {
+        // Linkwitz-Riley 4th order split: low + high sum to an all-pass, both bands in phase
+        let lp = Coeffs::lowpass(self.sr, self.freq, 0.707);
+        let hp = Coeffs::highpass(self.sr, self.freq, 0.707);
+        self.lp.iter_mut().for_each(|b| b.set(lp));
+        self.hp.iter_mut().for_each(|b| b.set(hp));
+    }
+
     pub fn reset(&mut self) {
+        if self.freq != self.freq_t {
+            self.freq = self.freq_t;
+            self.set_split();
+        }
         self.lp.iter_mut().for_each(|b| b.reset());
         self.hp.iter_mut().for_each(|b| b.reset());
         self.env = 0.0;
+        self.env_full = 0.0;
         self.gr_db = 0.0;
+        self.fresh = true;
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
+        self.fresh = false;
+        if self.freq != self.freq_t {
+            self.ftick += 1;
+            if self.ftick >= 16 {
+                self.ftick = 0;
+                let (lf, lt) = (self.freq.log2(), self.freq_t.log2());
+                self.freq = if (lt - lf).abs() < 1e-3 { self.freq_t } else { (lt + (lf - lt) * self.fglide).exp2() };
+                self.set_split();
+            }
+        }
         let l0 = self.lp[0].process(x);
         let low = self.lp[1].process(l0);
         let h0 = self.hp[0].process(x);
@@ -159,7 +383,15 @@ impl DeEsser {
         let a = high.abs();
         let c = if a > self.env { self.env_att } else { self.env_rel };
         self.env = a + (self.env - a) * c;
-        let over = gain_to_db(self.env) - self.thresh_db;
+        let over = if self.relative {
+            let ax = x.abs();
+            let c = if ax > self.env_full { self.env_att } else { self.env_rel };
+            self.env_full = ax + (self.env_full - ax) * c;
+            let full_db = gain_to_db(self.env_full);
+            gain_to_db(self.env) - full_db - (self.thresh_db + Self::REL_OFFSET_DB) - (-60.0 - full_db).max(0.0)
+        } else {
+            gain_to_db(self.env) - self.thresh_db
+        };
         let target = if over > 0.0 {
             -(over * (1.0 - 1.0 / Self::RATIO)).min(self.range_db)
         } else {
@@ -171,6 +403,8 @@ impl DeEsser {
         low + g * high
     }
 
+    /// Current reduction of the sibilance band in dB (<= 0). Also meant for
+    /// `ToneEq::set_air_duck`, so the air exciter backs off while esses are tamed.
     pub fn gain_reduction_db(&self) -> f32 {
         self.gr_db
     }
@@ -192,19 +426,27 @@ pub struct Compressor {
     sr: f32,
     style: CompStyle,
     thresh: f32,
+    thresh_t: f32,
     ratio: f32,
     knee: f32,
     att: f32,
     rel_ms: f32,
     rel: f32,
     makeup_db: f32,
+    makeup_t: f32,
     mix: f32,
+    mix_t: f32,
+    glide: f32,
+    moving: bool,
+    fresh: bool,
     // state
     rms: f32,
     rms_c: f32,
     y: f32,
     slow_gr: f32,
     slow_c: f32,
+    /// opto: how long and hard it has been compressing (0..1); slows the release
+    depth: f32,
     counter: u32,
 }
 
@@ -214,18 +456,25 @@ impl Compressor {
             sr,
             style,
             thresh: -18.0,
+            thresh_t: -18.0,
             ratio: 4.0,
             knee: if style == CompStyle::Fet { 3.0 } else { 9.0 },
             att: 0.0,
             rel_ms: 100.0,
             rel: 0.0,
             makeup_db: 0.0,
+            makeup_t: 0.0,
             mix: 1.0,
+            mix_t: 1.0,
+            glide: tc_coeff(10.0, sr),
+            moving: false,
+            fresh: true,
             rms: 0.0,
             rms_c: tc_coeff(8.0, sr),
             y: 0.0,
             slow_gr: 0.0,
             slow_c: tc_coeff(1200.0, sr / 32.0),
+            depth: 0.0,
             counter: 0,
         };
         c.set_params(-18.0, 4.0, 2.0, 100.0, 0.0, 1.0);
@@ -233,19 +482,33 @@ impl Compressor {
     }
 
     pub fn set_params(&mut self, thresh_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32, mix: f32) {
-        self.thresh = thresh_db;
+        self.thresh_t = thresh_db;
         self.ratio = ratio.max(1.0);
         self.att = tc_coeff(attack_ms.max(0.02), self.sr);
         self.rel_ms = release_ms.max(5.0);
-        self.rel = tc_coeff(self.rel_ms, self.sr);
-        self.makeup_db = makeup_db;
-        self.mix = mix.clamp(0.0, 1.0);
+        // keeps the opto's program-dependent part (this used to reset it every block)
+        self.rel = tc_coeff(self.rel_ms * (1.0 + 2.5 * self.depth), self.sr);
+        self.makeup_t = makeup_db;
+        self.mix_t = mix.clamp(0.0, 1.0);
+        if self.fresh {
+            self.thresh = self.thresh_t;
+            self.makeup_db = self.makeup_t;
+            self.mix = self.mix_t;
+        }
+        self.moving = self.thresh != self.thresh_t || self.makeup_db != self.makeup_t || self.mix != self.mix_t;
     }
 
     pub fn reset(&mut self) {
         self.rms = 0.0;
         self.y = 0.0;
         self.slow_gr = 0.0;
+        self.depth = 0.0;
+        self.rel = tc_coeff(self.rel_ms, self.sr);
+        self.thresh = self.thresh_t;
+        self.makeup_db = self.makeup_t;
+        self.mix = self.mix_t;
+        self.moving = false;
+        self.fresh = true;
     }
 
     #[inline]
@@ -265,6 +528,13 @@ impl Compressor {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
+        self.fresh = false;
+        if self.moving {
+            glide(&mut self.thresh, self.thresh_t, self.glide, 1e-4);
+            glide(&mut self.makeup_db, self.makeup_t, self.glide, 1e-4);
+            glide(&mut self.mix, self.mix_t, self.glide, 1e-5);
+            self.moving = self.thresh != self.thresh_t || self.makeup_db != self.makeup_t || self.mix != self.mix_t;
+        }
         let level = match self.style {
             CompStyle::Fet => x.abs(),
             CompStyle::Opto => {
@@ -281,8 +551,8 @@ impl Compressor {
                 self.counter = 0;
                 self.slow_gr = self.y + (self.slow_gr - self.y) * self.slow_c;
                 // the longer and harder it compresses, the slower it lets go (opto behaviour)
-                let depth = (-self.slow_gr / 10.0).clamp(0.0, 1.0);
-                self.rel = tc_coeff(self.rel_ms * (1.0 + 2.5 * depth), self.sr);
+                self.depth = (-self.slow_gr / 10.0).clamp(0.0, 1.0);
+                self.rel = tc_coeff(self.rel_ms * (1.0 + 2.5 * self.depth), self.sr);
             }
         }
 
@@ -306,12 +576,17 @@ impl Compressor {
 
 /// Brick-wall style peak limiter: sliding-minimum gain over the look-ahead window followed by
 /// a box filter, so the gain is already down when the peak arrives (no overs, no clicks).
+/// The release runs in the log (dB) domain, so it glides back evenly. Detection is sample-peak
+/// (no true-peak). Drive and ceiling glide; switching `enabled` crossfades over 10 ms (the
+/// look-ahead delay, and so the latency, stays the same either way).
 pub struct Limiter {
     la: usize,
     dl: Vec<f32>,
     dr: Vec<f32>,
+    /// drive each delayed sample was detected with
+    dg: Vec<f32>,
     dpos: usize,
-    // sliding min (monotonic deque over a ring of capacity la+1)
+    // sliding min of the log gain (monotonic deque over a ring of capacity la+1)
     q_idx: Vec<u64>,
     q_val: Vec<f32>,
     q_head: usize,
@@ -321,11 +596,19 @@ pub struct Limiter {
     boxb: Vec<f32>,
     box_pos: usize,
     box_sum: f64,
-    g_rel: f32,
+    /// released gain, natural log (<= 0)
+    lg_rel: f32,
     rel: f32,
     ceiling: f32,
+    ceiling_t: f32,
     drive: f32,
+    drive_t: f32,
+    glide: f32,
     pub enabled: bool,
+    /// enable crossfade, 0 = bypassed .. 1 = limiting
+    amt: f32,
+    amt_inc: f32,
+    fresh: bool,
     last_gain: f32,
 }
 
@@ -336,20 +619,27 @@ impl Limiter {
             la,
             dl: vec![0.0; la],
             dr: vec![0.0; la],
+            dg: vec![1.0; la],
             dpos: 0,
             q_idx: vec![0; la + 2],
-            q_val: vec![1.0; la + 2],
+            q_val: vec![0.0; la + 2],
             q_head: 0,
             q_len: 0,
             n: 0,
             boxb: vec![1.0; la],
             box_pos: 0,
             box_sum: la as f64,
-            g_rel: 1.0,
+            lg_rel: 0.0,
             rel: tc_coeff(60.0, sr),
             ceiling: db_to_gain(-1.0),
+            ceiling_t: db_to_gain(-1.0),
             drive: 1.0,
+            drive_t: 1.0,
+            glide: tc_coeff(20.0, sr),
             enabled: true,
+            amt: 1.0,
+            amt_inc: 1.0 / (0.010 * sr),
+            fresh: true,
             last_gain: 1.0,
         };
         l.set_params(0.0, -1.0, 60.0, sr);
@@ -361,18 +651,30 @@ impl Limiter {
     }
 
     pub fn set_params(&mut self, drive_db: f32, ceiling_db: f32, release_ms: f32, sr: f32) {
-        self.drive = db_to_gain(drive_db);
-        self.ceiling = db_to_gain(ceiling_db.min(0.0));
+        self.drive_t = db_to_gain(drive_db);
+        self.ceiling_t = db_to_gain(ceiling_db.min(0.0));
         self.rel = tc_coeff(release_ms.max(1.0), sr);
+        if self.fresh {
+            self.drive = self.drive_t;
+            self.ceiling = self.ceiling_t;
+            self.amt = if self.enabled { 1.0 } else { 0.0 };
+        }
     }
 
     pub fn reset(&mut self) {
+        self.drive = self.drive_t;
+        self.ceiling = self.ceiling_t;
+        self.amt = if self.enabled { 1.0 } else { 0.0 };
         self.dl.iter_mut().for_each(|x| *x = 0.0);
         self.dr.iter_mut().for_each(|x| *x = 0.0);
+        let d = self.drive;
+        self.dg.iter_mut().for_each(|x| *x = d);
         self.boxb.iter_mut().for_each(|x| *x = 1.0);
         self.box_sum = self.la as f64;
         self.q_len = 0;
-        self.g_rel = 1.0;
+        self.lg_rel = 0.0;
+        self.last_gain = 1.0;
+        self.fresh = true;
     }
 
     #[inline]
@@ -403,35 +705,210 @@ impl Limiter {
 
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let (l, r) = if self.enabled { (l * self.drive, r * self.drive) } else { (l, r) };
-        let peak = l.abs().max(r.abs());
-        let gt = if self.enabled && peak > self.ceiling { self.ceiling / peak } else { 1.0 };
-        let gmin = self.push_min(gt);
-        self.g_rel = if gmin < self.g_rel { gmin } else { gmin + (self.g_rel - gmin) * self.rel };
-        self.box_sum += (self.g_rel - self.boxb[self.box_pos]) as f64;
-        self.boxb[self.box_pos] = self.g_rel;
+        self.fresh = false;
+        if self.drive != self.drive_t {
+            glide(&mut self.drive, self.drive_t, self.glide, 1e-6);
+        }
+        if self.ceiling != self.ceiling_t {
+            glide(&mut self.ceiling, self.ceiling_t, self.glide, 1e-7);
+        }
+        if self.enabled {
+            self.amt = (self.amt + self.amt_inc).min(1.0);
+        } else {
+            self.amt = (self.amt - self.amt_inc).max(0.0);
+        }
+        // gain computer, in the log domain (it rests while fully bypassed)
+        let lgt = if self.amt > 0.0 {
+            let peak = l.abs().max(r.abs()) * self.drive;
+            if peak > self.ceiling {
+                (self.ceiling / peak).ln()
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let lmin = self.push_min(lgt);
+        self.lg_rel = if lmin < self.lg_rel { lmin } else { lmin + (self.lg_rel - lmin) * self.rel };
+        if self.lg_rel > -1e-6 {
+            self.lg_rel = 0.0;
+        }
+        let g_rel = if self.lg_rel == 0.0 { 1.0 } else { self.lg_rel.exp() };
+        self.box_sum += (g_rel - self.boxb[self.box_pos]) as f64;
+        self.boxb[self.box_pos] = g_rel;
         self.box_pos = (self.box_pos + 1) % self.la;
         let g = (self.box_sum / self.la as f64) as f32;
-        self.last_gain = g;
+        self.last_gain = 1.0 + (g - 1.0) * self.amt;
 
-        // delay audio by la samples
+        // delay audio by la samples (dry, with the drive it was detected with)
         let len = self.dl.len();
         let out_l = self.dl[self.dpos];
         let out_r = self.dr[self.dpos];
+        let d = self.dg[self.dpos];
         self.dl[self.dpos] = l;
         self.dr[self.dpos] = r;
+        self.dg[self.dpos] = self.drive;
         self.dpos = (self.dpos + 1) % len;
 
-        if self.enabled {
-            let c = self.ceiling;
-            ((out_l * g).clamp(-c, c), (out_r * g).clamp(-c, c))
+        if self.amt <= 0.0 {
+            return (out_l, out_r);
+        }
+        let c = self.ceiling;
+        let gd = g * d;
+        let (wl, wr) = ((out_l * gd).clamp(-c, c), (out_r * gd).clamp(-c, c));
+        if self.amt >= 1.0 {
+            (wl, wr)
         } else {
-            (out_l, out_r)
+            (out_l + (wl - out_l) * self.amt, out_r + (wr - out_r) * self.amt)
         }
     }
 
     pub fn gain_reduction_db(&self) -> f32 {
         gain_to_db(self.last_gain).min(0.0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auto-level rider
+// ---------------------------------------------------------------------------------------------
+
+/// Control updates of the rider happen every this many samples (the gain is interpolated).
+const RIDE_TICK: u32 = 32;
+
+/// Auto-level rider: rides the vocal towards a target loudness like an engineer on the fader.
+/// 300 ms RMS (plain RMS in dBFS: a full-scale sine is -3 dB), slew-limited gain (6 dB/s, fast
+/// 20 dB/s) within ±range. It holds still in pauses, breaths and noise (a 30 ms level more than
+/// 25 dB below the loudest recent phrase, or below -60 dBFS) and while a phrase starts or ends
+/// (the 30 ms level more than 4 dB below or 10 dB above the lagging 300 ms RMS). Beat follow: when the beat's 1.5 s RMS rises
+/// above its long-term average, the target rises with it (up to ±4 dB × beat_follow); no beat
+/// (below -60 dBFS) means no shift. Zero latency.
+pub struct Rider {
+    sr: f32,
+    target_db: f32,
+    range_db: f32,
+    /// dB per control tick
+    slew: f32,
+    beat_follow: f32,
+    ms: f32,
+    ms_c: f32,
+    fast_ms: f32,
+    fast_c: f32,
+    beat_ms: f32,
+    beat_c: f32,
+    beat_long_db: f32,
+    beat_long_c: f32,
+    /// control ticks since the beat appeared (its long-term average starts after a warm-up)
+    beat_warm: u32,
+    warm_ticks: u32,
+    loud_db: f32,
+    loud_decay: f32,
+    ride: f32,
+    g: f32,
+    g_to: f32,
+    g_step: f32,
+    tick: u32,
+}
+
+impl Rider {
+    pub fn new(sr: f32) -> Self {
+        let tick_rate = sr / RIDE_TICK as f32;
+        let mut r = Self {
+            sr,
+            target_db: -18.0,
+            range_db: 6.0,
+            slew: 0.0,
+            beat_follow: 0.0,
+            ms: 0.0,
+            ms_c: 1.0 - tc_coeff(300.0, sr),
+            fast_ms: 0.0,
+            fast_c: 1.0 - tc_coeff(30.0, sr),
+            beat_ms: 0.0,
+            beat_c: 1.0 - tc_coeff(1500.0, sr),
+            beat_long_db: -120.0,
+            beat_long_c: 1.0 - tc_coeff(20_000.0, tick_rate),
+            beat_warm: 0,
+            warm_ticks: (3.0 * tick_rate) as u32,
+            loud_db: -120.0,
+            loud_decay: 1.0 / tick_rate,
+            ride: 0.0,
+            g: 1.0,
+            g_to: 1.0,
+            g_step: 0.0,
+            tick: 0,
+        };
+        r.set(-18.0, 6.0, false, 0.0);
+        r
+    }
+
+    /// Target loudness (RMS dBFS, -30..-10, default -18), largest ride either way (dB, 0..12,
+    /// default 6), fast (20 instead of 6 dB/s) and how much the target follows the beat (0..1).
+    pub fn set(&mut self, target_db: f32, range_db: f32, fast: bool, beat_follow: f32) {
+        self.target_db = target_db.clamp(-30.0, -10.0);
+        self.range_db = range_db.clamp(0.0, 12.0);
+        self.slew = if fast { 20.0 } else { 6.0 } * RIDE_TICK as f32 / self.sr;
+        self.beat_follow = beat_follow.clamp(0.0, 1.0);
+    }
+
+    pub fn reset(&mut self) {
+        self.ms = 0.0;
+        self.fast_ms = 0.0;
+        self.beat_ms = 0.0;
+        self.beat_long_db = -120.0;
+        self.beat_warm = 0;
+        self.loud_db = -120.0;
+        self.ride = 0.0;
+        self.g = 1.0;
+        self.g_to = 1.0;
+        self.g_step = 0.0;
+        self.tick = 0;
+    }
+
+    /// The current ride in dB (+ = turned up).
+    pub fn ride_db(&self) -> f32 {
+        self.ride
+    }
+
+    /// One vocal sample (and the beat's, mono, 0 without side chain); returns the ridden vocal.
+    #[inline]
+    pub fn process(&mut self, x: f32, beat: f32) -> f32 {
+        let e = x * x;
+        self.ms += (e - self.ms) * self.ms_c;
+        self.fast_ms += (e - self.fast_ms) * self.fast_c;
+        self.beat_ms += (beat * beat - self.beat_ms) * self.beat_c;
+        self.tick += 1;
+        if self.tick >= RIDE_TICK {
+            self.tick = 0;
+            self.control();
+        }
+        self.g += self.g_step;
+        x * self.g
+    }
+
+    fn control(&mut self) {
+        let lvl = 10.0 * (self.ms + 1e-14).log10();
+        self.loud_db = (self.loud_db - self.loud_decay).max(lvl);
+        let mut target = self.target_db;
+        let beat = 10.0 * (self.beat_ms + 1e-14).log10();
+        if beat > -60.0 {
+            if self.beat_warm < self.warm_ticks {
+                // the 1.5 s RMS is still settling: the long-term average starts after 3 s
+                self.beat_warm += 1;
+                self.beat_long_db = beat;
+            } else {
+                self.beat_long_db += (beat - self.beat_long_db) * self.beat_long_c;
+            }
+            target += (beat - self.beat_long_db).clamp(-4.0, 4.0) * self.beat_follow;
+        }
+        // pauses, breaths, noise, phrase starts and ends: hold the ride where it is
+        let fast = 10.0 * (self.fast_ms + 1e-14).log10();
+        if fast > -60.0 && fast > self.loud_db - 25.0 && (-4.0..10.0).contains(&(fast - lvl)) {
+            let want = (target - lvl).clamp(-self.range_db, self.range_db);
+            self.ride += (want - self.ride).clamp(-self.slew, self.slew);
+        }
+        self.ride = self.ride.clamp(-self.range_db, self.range_db);
+        self.g = self.g_to;
+        self.g_to = db_to_gain(self.ride);
+        self.g_step = (self.g_to - self.g) / RIDE_TICK as f32;
     }
 }
 
@@ -520,5 +997,282 @@ mod tests {
             over = over.max(a.abs()).max(b.abs());
         }
         assert!(over <= ceiling + 1e-5, "over {over} > {ceiling}");
+    }
+
+    use std::f32::consts::TAU;
+
+    /// Largest second difference: steps and kinks (clicks) stand out against smooth signals.
+    fn max_d2(y: &[f32]) -> f32 {
+        y.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// Largest step from one sample to the next.
+    fn max_d1(y: &[f32]) -> f32 {
+        y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// No rougher across a parameter jump at sample 12000 than on either side of it.
+    fn assert_smooth(y: &[f32], what: &str) {
+        let steady = max_d2(&y[1000..12000]).max(max_d2(&y[36000..]));
+        let worst = max_d2(&y[1000..]);
+        assert!(worst < 1.2 * steady, "{what}: {worst} vs steady {steady}");
+    }
+
+    fn rms_db(y: &[f32]) -> f32 {
+        10.0 * (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32).log10()
+    }
+
+    /// A 220 Hz tone at the given RMS level (dBFS).
+    fn tone_db(sr: f32, secs: f32, db: f32) -> Vec<f32> {
+        sine(sr, 220.0, db_to_gain(db) * std::f32::consts::SQRT_2, (secs * sr) as usize)
+    }
+
+    #[test]
+    fn opto_release_stays_program_dependent() {
+        // set_params (every block) used to reset the slowed release to the base value
+        let sr = 48000.0;
+        let mut c = Compressor::new(sr, CompStyle::Opto);
+        for (i, x) in sine(sr, 200.0, 1.0, 3 * 48000).iter().enumerate() {
+            if i % 64 == 0 {
+                c.set_params(-30.0, 4.0, 10.0, 300.0, 0.0, 1.0);
+            }
+            c.process(*x);
+        }
+        c.set_params(-30.0, 4.0, 10.0, 300.0, 0.0, 1.0);
+        assert!(c.depth > 0.9, "depth {}", c.depth);
+        assert!(c.rel > tc_coeff(300.0 * 3.0, sr), "release back at {}", c.rel);
+    }
+
+    #[test]
+    fn compressor_parameter_jumps_glide() {
+        let sr = 48000.0;
+        let x = sine(sr, 1000.0, 0.3, 48000);
+        let mut c = Compressor::new(sr, CompStyle::Opto);
+        c.set_params(-20.0, 4.0, 10.0, 200.0, 0.0, 1.0);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if i == 12000 {
+                    c.set_params(-26.0, 4.0, 10.0, 200.0, 12.0, 0.5);
+                }
+                c.process(v)
+            })
+            .collect();
+        assert_smooth(&y, "makeup / mix / threshold");
+    }
+
+    #[test]
+    fn limiter_enable_switch_crossfades() {
+        let sr = 48000.0;
+        let mut l = Limiter::new(sr);
+        l.set_params(12.0, -1.0, 50.0, sr);
+        let x = sine(sr, 220.0, 0.5, 72000);
+        let mut y = Vec::with_capacity(x.len());
+        for (i, &v) in x.iter().enumerate() {
+            if i == 24000 {
+                l.enabled = false;
+            }
+            if i == 48000 {
+                l.enabled = true;
+            }
+            y.push(l.process(v, v).0);
+        }
+        let steady = max_d1(&y[1000..24000]).max(max_d1(&y[30000..48000])).max(max_d1(&y[60000..]));
+        let worst = max_d1(&y[1000..]);
+        assert!(worst < 1.2 * steady, "{worst} vs steady {steady}");
+        // and the drive glides as well
+        let mut l = Limiter::new(sr);
+        l.set_params(0.0, -1.0, 50.0, sr);
+        let x = sine(sr, 220.0, 0.2, 48000);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if i == 12000 {
+                    l.set_params(12.0, -1.0, 50.0, sr);
+                }
+                l.process(v, v).0
+            })
+            .collect();
+        let steady = max_d1(&y[1000..12000]).max(max_d1(&y[36000..]));
+        let worst = max_d1(&y[1000..]);
+        assert!(worst < 1.2 * steady, "drive: {worst} vs steady {steady}");
+    }
+
+    #[test]
+    fn limiter_releases_evenly_in_db() {
+        let sr = 48000.0;
+        let mut l = Limiter::new(sr);
+        l.set_params(0.0, -24.0, 50.0, sr);
+        let mut gr = Vec::new();
+        for i in 0..48000 {
+            let x = if i < 4800 { 1.0 } else { 0.0 };
+            l.process(x, x);
+            gr.push(l.gain_reduction_db());
+        }
+        // exponential in dB: the same ratio over the same time (one time constant)
+        let at = |ms: f32| gr[4800 + (ms * 48.0) as usize];
+        let (a, b, c) = (at(20.0), at(70.0), at(120.0));
+        let e = (-1.0f32).exp();
+        assert!(a < -12.0 && (b / a - e).abs() < 0.03 && (c / b - e).abs() < 0.03, "{a} {b} {c}");
+    }
+
+    #[test]
+    fn deesser_crossover_glides_without_clicks() {
+        let sr = 48000.0;
+        let mut d = DeEsser::new(sr);
+        // no reduction: only the crossover's all-pass phase moves
+        d.set_params(6500.0, -30.0, 0.0);
+        let x = sine(sr, 3000.0, 0.3, 48000);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if i == 12000 {
+                    d.set_params(3500.0, -30.0, 0.0);
+                }
+                d.process(v)
+            })
+            .collect();
+        assert_smooth(&y, "crossover");
+    }
+
+    #[test]
+    fn relative_deessing_ignores_the_input_gain() {
+        let sr = 48000.0;
+        let gr_at = |gain: f32, relative: bool| {
+            let mut d = DeEsser::new(sr);
+            d.set_params(6500.0, -32.0, 12.0);
+            d.set_relative(relative);
+            for i in 0..24000 {
+                let t = i as f32 / sr;
+                d.process(gain * (0.2 * (TAU * 300.0 * t).sin() + 0.3 * (TAU * 8000.0 * t).sin()));
+            }
+            d.gain_reduction_db()
+        };
+        let (a, b) = (gr_at(1.0, true), gr_at(0.1, true));
+        assert!(a < -3.0 && (a - b).abs() < 1.0, "relative: {a} vs {b}");
+        let (a, b) = (gr_at(1.0, false), gr_at(0.1, false));
+        assert!((a - b).abs() > 3.0, "absolute: {a} vs {b}");
+    }
+
+    /// Voice-like: 200 Hz with harmonics falling 6 dB per octave, at the given RMS (dBFS).
+    fn voiced(sr: f32, secs: f32, db: f32) -> Vec<f32> {
+        let amp = db_to_gain(db) / 0.893;
+        (0..(secs * sr) as usize)
+            .map(|i| {
+                let t = i as f32 / sr;
+                amp * (1..=20).map(|k| (TAU * 200.0 * k as f32 * t).sin() / k as f32).sum::<f32>()
+            })
+            .collect()
+    }
+
+    /// White noise between `lo` and `hi` Hz at the given RMS (dBFS).
+    fn noise_band(sr: f32, secs: f32, db: f32, lo: f32, hi: f32) -> Vec<f32> {
+        let mut rng = super::super::util::Rng::new(7);
+        let hp = Biquad::new(Coeffs::highpass(sr, lo, 0.707));
+        let lp = Biquad::new(Coeffs::lowpass(sr, hi, 0.707));
+        let mut f = [hp, hp, lp, lp];
+        let v: Vec<f32> = (0..(secs * sr) as usize)
+            .map(|_| f.iter_mut().fold(2.0 * rng.next_f32() - 1.0, |v, b| b.process(v)))
+            .collect();
+        let k = db_to_gain(db) / db_to_gain(rms_db(&v));
+        v.iter().map(|x| x * k).collect()
+    }
+
+    #[test]
+    fn debreath_turns_down_breaths_only() {
+        let sr = 48000.0;
+        // phrase, breath, phrase, ess, phrase
+        let parts = [
+            voiced(sr, 1.0, -18.0),
+            noise_band(sr, 0.5, -40.0, 1000.0, 5000.0),
+            voiced(sr, 0.5, -18.0),
+            noise_band(sr, 0.3, -35.0, 6000.0, 14000.0),
+            voiced(sr, 0.5, -18.0),
+        ];
+        let x: Vec<f32> = parts.concat();
+        let run = |breath_db: f32| {
+            let mut g = Gate::new(sr);
+            g.set_params(-80.0, 0.0, 1.0, 40.0, 150.0);
+            g.set_breath(breath_db);
+            let mut y = Vec::new();
+            let mut gr = Vec::new();
+            for &v in &x {
+                y.push(g.process(v));
+                gr.push(g.gain_reduction_db());
+            }
+            (y, gr)
+        };
+        let s = |t: f32| (t * sr) as usize;
+        let (_, gr) = run(12.0);
+        let mean = |a: usize, b: usize| gr[a..b].iter().sum::<f32>() / (b - a) as f32;
+        let worst = |a: usize, b: usize| gr[a..b].iter().cloned().fold(0.0, f32::min);
+        assert!(worst(0, s(1.0)) > -0.1, "first phrase touched: {}", worst(0, s(1.0)));
+        assert!(mean(s(1.25), s(1.5)) < -10.0, "breath only {:.1} dB down", mean(s(1.25), s(1.5)));
+        assert!(worst(s(1.7), s(2.0)) > -0.5, "phrase after the breath: {}", worst(s(1.7), s(2.0)));
+        assert!(worst(s(2.0), s(2.3)) > -1.0, "the ess was taken for a breath: {}", worst(s(2.0), s(2.3)));
+        assert!(worst(s(2.3), s(2.8)) > -0.5, "last phrase: {}", worst(s(2.3), s(2.8)));
+        // off: exactly the plain gate
+        let (y0, _) = run(0.0);
+        let mut plain = Gate::new(sr);
+        plain.set_params(-80.0, 0.0, 1.0, 40.0, 150.0);
+        assert!(x.iter().zip(&y0).all(|(&v, &y)| plain.process(v) == y), "breath 0 dB changed the gate");
+    }
+
+    #[test]
+    fn rider_brings_quiet_and_loud_phrases_to_the_target() {
+        let sr = 48000.0;
+        for level in [-28.0, -10.0] {
+            let mut r = Rider::new(sr);
+            r.set(-18.0, 12.0, false, 0.0);
+            let y: Vec<f32> = tone_db(sr, 5.0, level).iter().map(|&v| r.process(v, 0.0)).collect();
+            let out = rms_db(&y[4 * 48000..]);
+            assert!((out + 18.0).abs() < 2.0, "{level} dB phrase came out at {out:.1} dB");
+        }
+    }
+
+    #[test]
+    fn rider_holds_in_pauses_and_keeps_its_range() {
+        let sr = 48000.0;
+        let mut r = Rider::new(sr);
+        r.set(-18.0, 6.0, true, 0.0);
+        for v in tone_db(sr, 2.0, -16.0) {
+            r.process(v, 0.0);
+        }
+        let before = r.ride_db();
+        // 3 s of room noise at -50 dBFS: not pumped up
+        let mut rng = super::super::util::Rng::new(5);
+        for _ in 0..3 * 48000 {
+            r.process(0.011 * (rng.next_f32() - 0.5), 0.0);
+        }
+        assert!((r.ride_db() - before).abs() < 1.0, "ride moved from {before} to {} in the pause", r.ride_db());
+        for (level, limit) in [(-30.0, 6.0), (-2.0, -6.0)] {
+            let mut r = Rider::new(sr);
+            r.set(-18.0, 6.0, true, 0.0);
+            for v in tone_db(sr, 3.0, level) {
+                r.process(v, 0.0);
+            }
+            assert!((r.ride_db() - limit).abs() < 1e-3, "{level} dB: ride {}", r.ride_db());
+        }
+    }
+
+    #[test]
+    fn rider_follows_the_beat() {
+        let sr = 48000.0;
+        let mut r = Rider::new(sr);
+        r.set(-18.0, 12.0, true, 1.0);
+        let mut steady = 0.0;
+        for (i, v) in tone_db(sr, 12.0, -18.0).into_iter().enumerate() {
+            // the beat gets 6 dB louder for the last 4 s
+            let b = if i < 8 * 48000 { 0.1 } else { 0.2 } * (TAU * 55.0 * i as f32 / sr).sin();
+            r.process(v, b);
+            if i == 8 * 48000 - 1 {
+                steady = r.ride_db();
+            }
+        }
+        assert!(steady.abs() < 1.0, "steady beat moved the ride to {steady}");
+        assert!(r.ride_db() > 2.5, "louder beat: ride {}", r.ride_db());
     }
 }

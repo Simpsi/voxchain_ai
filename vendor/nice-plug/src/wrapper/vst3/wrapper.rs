@@ -206,8 +206,11 @@ impl<P: Vst3Plugin> IComponentTrait for Wrapper<P> {
                     kResultOk
                 } else if aux_input_idx < current_audio_io_layout.aux_input_ports.len() {
                     info.busType = K_BUS_TYPE_AUX;
-                    info.channelCount =
-                        current_audio_io_layout.aux_input_ports[aux_input_idx].get() as i32;
+                    // VoxChain patch: the channel count the host set up, if it chose one
+                    info.channelCount = match self.inner.aux_input_arrangements.lock().get(aux_input_idx) {
+                        Some(arr) => arr.count_ones() as i32,
+                        None => current_audio_io_layout.aux_input_ports[aux_input_idx].get() as i32,
+                    };
                     u16strlcpy(
                         &mut info.name,
                         &current_audio_io_layout
@@ -895,6 +898,12 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
                 // This layout is used from hereon onwards, at least until this function is called
                 // again
                 self.inner.current_audio_io_layout.store(layout);
+                // VoxChain patch: auxiliary inputs accept any channel count (see above), so
+                // `getBusArrangement()` must report what the host asked for, not the default
+                let aux_start = usize::from(layout.main_input_channels.is_some());
+                *self.inner.aux_input_arrangements.lock() = (0..layout.aux_input_ports.len())
+                    .map(|i| unsafe { *inputs.add(aux_start + i) })
+                    .collect();
 
                 kResultOk
             }
@@ -909,6 +918,7 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
         arr: *mut SpeakerArrangement,
     ) -> tresult {
         check_null_ptr!(arr);
+        let arr_out = arr;
 
         let channel_count_to_map = |count| match count {
             0 => vst3::Steinberg::Vst::SpeakerArr::kEmpty,
@@ -935,6 +945,11 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
             if index == 0 && has_main_input {
                 current_audio_io_layout.main_input_channels.unwrap().get()
             } else if aux_input_idx < current_audio_io_layout.aux_input_ports.len() {
+                // VoxChain patch: the arrangement the host set up, see `setBusArrangements()`
+                if let Some(arr) = self.inner.aux_input_arrangements.lock().get(aux_input_idx) {
+                    unsafe { *arr_out = *arr };
+                    return kResultOk;
+                }
                 current_audio_io_layout.aux_input_ports[aux_input_idx].get()
             } else {
                 return kInvalidArgument;
@@ -980,14 +995,6 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
         let setup = unsafe { &*setup };
         crate::nice_debug_assert_eq!(setup.symbolicSampleSize, K_SYMBOLIC_SAMPLE_SIZE_32);
 
-        // This is needed when activating the plugin and when restoring state
-        self.inner.current_buffer_config.store(Some(BufferConfig {
-            sample_rate: setup.sampleRate as f32,
-            min_buffer_size: None,
-            max_buffer_size: setup.maxSamplesPerBlock as u32,
-            process_mode: self.inner.current_process_mode.load(),
-        }));
-
         #[allow(clippy::unnecessary_cast)]
         const K_REALTIME: i32 = ProcessModes_::kRealtime as i32;
         #[allow(clippy::unnecessary_cast)]
@@ -1008,6 +1015,15 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
             }
         };
         self.inner.current_process_mode.store(mode);
+
+        // This is needed when activating the plugin and when restoring state.
+        // VoxChain patch: stored after the mode was read, upstream passed the previous call's mode.
+        self.inner.current_buffer_config.store(Some(BufferConfig {
+            sample_rate: setup.sampleRate as f32,
+            min_buffer_size: None,
+            max_buffer_size: setup.maxSamplesPerBlock as u32,
+            process_mode: mode,
+        }));
 
         // Initializing the plugin happens in `IAudioProcessor::set_active()` because the host may
         // still change the channel layouts at this point
@@ -1481,6 +1497,8 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
                             if !buffer_source.aux_input_channel_pointers.is_empty() {
                                 crate::VST3_SIDECHAIN_PROBE
                                     .store(sidechain_probe, std::sync::atomic::Ordering::Relaxed);
+                                // per instance, read by the plugin during this process call
+                                crate::set_vst3_sidechain_probe(sidechain_probe);
                             }
 
                             if !data.outputs.is_null() {
@@ -1667,6 +1685,10 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {
+        // VoxChain patch: see `Vst3Plugin::VST3_INFINITE_TAIL`
+        if P::VST3_INFINITE_TAIL {
+            return u32::MAX;
+        }
         // https://github.com/steinbergmedia/vst3_pluginterfaces/blob/2ad397ade5b51007860bedb3b01b8afd2c5f6fba/vst/ivstaudioprocessor.h#L145-L159
         match self.inner.last_process_status.load() {
             ProcessStatus::Tail(samples) => samples,

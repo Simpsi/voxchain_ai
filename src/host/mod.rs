@@ -8,5 +8,5 @@ pub mod plugin;
 pub mod scan;
 pub mod slots;
 
-pub use plugin::Transport;
-pub use slots::{HostSlots, SlotConfig, SlotPos, SlotView, SlotsPersist, NUM_SLOTS};
+pub use plugin::{HostMode, Transport};
+pub use slots::{is_installed_plugin, HostSlots, SlotConfig, SlotJob, SlotNotice, SlotPos, SlotView, SlotsPersist, NUM_SLOTS};

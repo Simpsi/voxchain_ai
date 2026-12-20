@@ -1,45 +1,69 @@
 //! Host-visible parameters (automatable in FL Studio) and their mapping to [`Settings`].
 
 use crate::dsp::analyzer::AnalysisResult;
-use crate::model::{ranges::*, DelaySync, Key, SatType, Scale, Settings, Slope, R};
+use crate::model::{ranges::*, DelayMode, DelaySync, Key, SatType, Scale, Settings, Slope, R};
 use nice_plug::prelude::*;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Saved state: a field that is missing or can't be read (older or newer version, damaged file)
+/// becomes its default instead of failing the whole structure. Only for self-describing formats
+/// (JSON), which is what projects and presets use.
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(v).unwrap_or_default())
+}
+
 /// Non-parameter state stored inside the FL project (chat history, last explanation...).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AiPersist {
+    #[serde(deserialize_with = "lenient")]
     pub chain_name: String,
+    #[serde(deserialize_with = "lenient")]
     pub explanation: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub sources: Vec<(String, String)>,
+    #[serde(deserialize_with = "lenient")]
     pub history: Vec<HistoryItem>,
+    #[serde(deserialize_with = "lenient")]
     pub analysis: Option<AnalysisResult>,
     /// own plugins the current chain asks for (shown as mixer instructions)
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub external: Vec<crate::model::ExternalStep>,
     /// A/B compare: true while B is the live version
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub ab_b: bool,
     /// the version that is not live right now (None until the user first switches)
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub ab_other: Option<AbSide>,
 }
 
 /// One side of the A/B compare.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AbSide {
+    #[serde(deserialize_with = "lenient")]
     pub settings: Settings,
+    #[serde(deserialize_with = "lenient")]
     pub chain_name: String,
+    #[serde(deserialize_with = "lenient")]
     pub explanation: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "lenient")]
     pub external: Vec<crate::model::ExternalStep>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HistoryItem {
+    #[serde(deserialize_with = "lenient")]
     pub prompt: String,
+    #[serde(deserialize_with = "lenient")]
     pub chain_name: String,
 }
 
@@ -96,6 +120,21 @@ fn p_pct(name: &str, r: R, def: f32) -> FloatParam {
         .with_value_to_string(fmt(0))
 }
 
+/// Whole semitones (stack intervals).
+fn p_interval(name: &str, r: R) -> FloatParam {
+    FloatParam::new(name, r.def, FloatRange::Linear { min: r.min, max: r.max })
+        .with_unit(" st")
+        .with_step_size(1.0)
+        .with_value_to_string(fmt(0))
+}
+
+fn p_linear(name: &str, r: R, unit: &'static str, step: f32, digits: usize) -> FloatParam {
+    FloatParam::new(name, r.def, FloatRange::Linear { min: r.min, max: r.max })
+        .with_unit(unit)
+        .with_step_size(step)
+        .with_value_to_string(fmt(digits))
+}
+
 fn p_skew(name: &str, r: R, def: f32, unit: &'static str, digits: usize) -> FloatParam {
     FloatParam::new(
         name,
@@ -136,6 +175,8 @@ pub struct VoxParams {
     pub gate_hold: FloatParam,
     #[id = "gate_rel"]
     pub gate_release: FloatParam,
+    #[id = "gate_breath"]
+    pub gate_breath: FloatParam,
 
     #[id = "tune_on"]
     pub tune_on: BoolParam,
@@ -155,6 +196,10 @@ pub struct VoxParams {
     pub tune_humanize: FloatParam,
     #[id = "tune_flex"]
     pub tune_flex: FloatParam,
+    #[id = "tune_rec"]
+    pub tune_rec: BoolParam,
+    #[id = "tune_ref"]
+    pub tune_ref: FloatParam,
 
     #[id = "eq_on"]
     pub eq_on: BoolParam,
@@ -187,6 +232,17 @@ pub struct VoxParams {
     pub ds_thresh: FloatParam,
     #[id = "ds_rng"]
     pub ds_range: FloatParam,
+
+    #[id = "lvl_on"]
+    pub lvl_on: BoolParam,
+    #[id = "lvl_target"]
+    pub lvl_target: FloatParam,
+    #[id = "lvl_range"]
+    pub lvl_range: FloatParam,
+    #[id = "lvl_fast"]
+    pub lvl_fast: BoolParam,
+    #[id = "lvl_beat"]
+    pub lvl_beat: FloatParam,
 
     #[id = "c1_on"]
     pub c1_on: BoolParam,
@@ -226,6 +282,12 @@ pub struct VoxParams {
     pub sat_drive: FloatParam,
     #[id = "sat_mix"]
     pub sat_mix: FloatParam,
+    #[id = "sat_bits"]
+    pub sat_bits: FloatParam,
+    #[id = "sat_rate"]
+    pub sat_rate: FloatParam,
+    #[id = "sat_tone"]
+    pub sat_tone: FloatParam,
 
     #[id = "tone_on"]
     pub tone_on: BoolParam,
@@ -245,6 +307,29 @@ pub struct VoxParams {
     pub air_gain: FloatParam,
     #[id = "tone_ana"]
     pub tone_analog: FloatParam,
+
+    #[id = "stk_on"]
+    pub stk_on: BoolParam,
+    #[id = "stk1_semi"]
+    pub stk1_semi: FloatParam,
+    #[id = "stk1_lvl"]
+    pub stk1_level: FloatParam,
+    #[id = "stk1_pan"]
+    pub stk1_pan: FloatParam,
+    #[id = "stk2_semi"]
+    pub stk2_semi: FloatParam,
+    #[id = "stk2_lvl"]
+    pub stk2_level: FloatParam,
+    #[id = "stk2_pan"]
+    pub stk2_pan: FloatParam,
+    #[id = "stk_inkey"]
+    pub stk_in_key: BoolParam,
+    #[id = "stk_hpf"]
+    pub stk_hpf: FloatParam,
+    #[id = "stk_lpf"]
+    pub stk_lpf: FloatParam,
+    #[id = "stk_spread"]
+    pub stk_spread: FloatParam,
 
     #[id = "dbl_on"]
     pub dbl_on: BoolParam,
@@ -275,6 +360,12 @@ pub struct VoxParams {
     pub dly_lpf: FloatParam,
     #[id = "dly_duck"]
     pub dly_duck: FloatParam,
+    #[id = "dly_mode"]
+    pub dly_mode: EnumParam<DelayMode>,
+    #[id = "dly_throw"]
+    pub dly_throw: FloatParam,
+    #[id = "dly_throw_beats"]
+    pub dly_throw_beats: FloatParam,
 
     #[id = "rev_on"]
     pub rev_on: BoolParam,
@@ -294,6 +385,8 @@ pub struct VoxParams {
     pub rev_width: FloatParam,
     #[id = "rev_duck"]
     pub rev_duck: FloatParam,
+    #[id = "rev_throw"]
+    pub rev_throw: FloatParam,
 
     #[id = "lim_on"]
     pub lim_on: BoolParam,
@@ -320,8 +413,10 @@ impl Default for VoxParams {
             gate_attack: p_ms("Gate Attack", GATE_ATTACK),
             gate_hold: p_ms("Gate Hold", GATE_HOLD),
             gate_release: p_ms("Gate Release", GATE_RELEASE),
+            gate_breath: p_db("Gate De-Breath", GATE_BREATH),
 
-            tune_on: BoolParam::new("Tune On", d.tune.enabled),
+            // changes the latency: automating it would restart the plugin in the middle of a song
+            tune_on: BoolParam::new("Tune On", d.tune.enabled).non_automatable(),
             tune_key: EnumParam::new("Tune Key", d.tune.key),
             tune_scale: EnumParam::new("Tune Scale", d.tune.scale),
             tune_speed: p_ms("Tune Speed", TUNE_SPEED),
@@ -330,6 +425,9 @@ impl Default for VoxParams {
             tune_flex: p_pct("Tune Flex", TUNE_FLEX, d.tune.flex_pct),
             tune_pitch: p_semi("Tune Pitch", TUNE_PITCH),
             tune_formant: p_semi("Tune Formant", TUNE_FORMANT),
+            // REC changes the latency (14 instead of 46 ms): not automatable, like Tune On
+            tune_rec: BoolParam::new("Tune REC", d.tune.rec).non_automatable(),
+            tune_ref: p_linear("Tune Reference", TUNE_REF, " ct", 1.0, 0),
 
             eq_on: BoolParam::new("EQ On", d.eq.enabled),
             hpf: p_hz("Low Cut", HPF),
@@ -347,6 +445,12 @@ impl Default for VoxParams {
             ds_freq: p_hz("De-Ess Freq", DS_F),
             ds_thresh: p_db("De-Ess Threshold", DS_THRESH),
             ds_range: p_db("De-Ess Range", DS_RANGE),
+
+            lvl_on: BoolParam::new("Auto-Level On", d.level.enabled),
+            lvl_target: p_db("Auto-Level Target", LVL_TARGET),
+            lvl_range: p_db("Auto-Level Range", LVL_RANGE),
+            lvl_fast: BoolParam::new("Auto-Level Fast", d.level.fast),
+            lvl_beat: p_pct("Auto-Level Beat Follow", LVL_BEAT, d.level.beat_follow_pct),
 
             c1_on: BoolParam::new("Comp 1 On", d.comp1.enabled),
             c1_thresh: p_db("Comp 1 Threshold", C1_THRESH),
@@ -368,6 +472,9 @@ impl Default for VoxParams {
             sat_mode: EnumParam::new("Saturation Mode", d.saturation.mode),
             sat_drive: p_db("Saturation Drive", SAT_DRIVE),
             sat_mix: p_pct("Saturation Mix", PCT, 100.0),
+            sat_bits: p_linear("Saturation Bits", SAT_BITS, " bit", 0.1, 1),
+            sat_rate: p_hz("Saturation Rate", SAT_RATE),
+            sat_tone: p_hz("Saturation Tone", SAT_TONE),
 
             tone_on: BoolParam::new("Tone On", d.tone.enabled),
             low_freq: p_hz("Low Shelf Freq", LOW_F),
@@ -378,6 +485,18 @@ impl Default for VoxParams {
             air_freq: p_hz("Air Freq", AIR_F),
             air_gain: p_db("Air Gain", AIR_G),
             tone_analog: p_pct("Tone Analog", ANALOG, d.tone.analog_pct),
+
+            stk_on: BoolParam::new("Stack On", d.stack.enabled),
+            stk1_semi: p_interval("Stack 1 Interval", STK_SEMI),
+            stk1_level: p_pct("Stack 1 Level", STK_LEVEL, d.stack.level1_pct),
+            stk1_pan: p_pct("Stack 1 Pan", STK_PAN, d.stack.pan1),
+            stk2_semi: p_interval("Stack 2 Interval", STK2_SEMI),
+            stk2_level: p_pct("Stack 2 Level", STK2_LEVEL, d.stack.level2_pct),
+            stk2_pan: p_pct("Stack 2 Pan", STK2_PAN, d.stack.pan2),
+            stk_in_key: BoolParam::new("Stack In Key", d.stack.in_key),
+            stk_hpf: p_hz("Stack Low Cut", STK_HPF),
+            stk_lpf: p_hz("Stack High Cut", STK_LPF),
+            stk_spread: p_ms("Stack Spread", STK_SPREAD),
 
             dbl_on: BoolParam::new("Double On", d.doubler.enabled),
             dbl_amount: p_pct("Double Amount", DBL_AMOUNT, d.doubler.amount_pct),
@@ -400,6 +519,9 @@ impl Default for VoxParams {
             dly_hpf: p_hz("Delay Low Cut", DLY_HPF),
             dly_lpf: p_hz("Delay High Cut", DLY_LPF),
             dly_duck: p_pct("Delay Ducking", DUCK, d.delay.duck_pct),
+            dly_mode: EnumParam::new("Delay Mode", d.delay.mode),
+            dly_throw: p_pct("Delay Throw", THROW, d.delay.throw_pct),
+            dly_throw_beats: p_linear("Delay Throw Length", THROW_BEATS, " beats", 0.25, 2),
 
             rev_on: BoolParam::new("Reverb On", d.reverb.enabled),
             rev_size: p_pct("Reverb Size", REV_SIZE, d.reverb.size_pct),
@@ -410,6 +532,7 @@ impl Default for VoxParams {
             rev_mix: p_pct("Reverb Mix", REV_MIX, d.reverb.mix_pct),
             rev_width: p_pct("Reverb Width", REV_WIDTH, d.reverb.width_pct),
             rev_duck: p_pct("Reverb Ducking", REV_DUCK, d.reverb.duck_pct),
+            rev_throw: p_pct("Reverb Throw", THROW, d.reverb.throw_pct),
 
             lim_on: BoolParam::new("Limiter On", d.limiter.enabled),
             lim_drive: p_db("Limiter Drive", LIM_DRIVE),
@@ -420,7 +543,9 @@ impl Default for VoxParams {
 }
 
 /// Generates `settings()` (params -> Settings) and `apply()` (Settings -> params through the
-/// host, so FL sees the changes and can undo/automate them) from one mapping table.
+/// host, so FL sees the changes and can undo/automate them) from one mapping table. `apply()`
+/// only touches parameters whose value really changes (every gesture is an undo step in FL and,
+/// while recording, an automation point).
 macro_rules! param_map {
     ($( $field:ident => $($path:ident).+ );* $(;)?) => {
         impl VoxParams {
@@ -433,13 +558,45 @@ macro_rules! param_map {
             pub fn apply(&self, setter: &ParamSetter, s: &Settings) {
                 let s = s.sanitized();
                 $(
-                    setter.begin_set_parameter(&self.$field);
-                    setter.set_parameter(&self.$field, s.$($path).+);
-                    setter.end_set_parameter(&self.$field);
+                    if changes(&self.$field, s.$($path).+) {
+                        setter.begin_set_parameter(&self.$field);
+                        setter.set_parameter(&self.$field, s.$($path).+);
+                        setter.end_set_parameter(&self.$field);
+                    }
                 )*
+            }
+
+            /// Sets every parameter from `s` the way the host restores a project: through the
+            /// normalized value it stores (tests).
+            #[cfg(test)]
+            pub(crate) fn load_like_host(&self, s: &Settings) {
+                $(
+                    let p = &self.$field;
+                    // SAFETY: the pointer points into `self`
+                    unsafe { p.as_ptr()._internal_set_normalized_value(p.preview_normalized(s.$($path).+)) };
+                )*
+            }
+
+            /// Names of the parameters `apply()` would change (for tests and diagnostics).
+            pub fn changed_by(&self, s: &Settings) -> Vec<&'static str> {
+                let s = s.sanitized();
+                let mut out = Vec::new();
+                $(
+                    if changes(&self.$field, s.$($path).+) {
+                        out.push(stringify!($field));
+                    }
+                )*
+                out
             }
         }
     };
+}
+
+/// Whether setting `value` would change the parameter (compared after the parameter's own
+/// rounding to its steps, as the host would store it).
+fn changes<P: Param>(p: &P, value: P::Plain) -> bool {
+    let stored = p.preview_normalized(p.preview_plain(p.preview_normalized(value)));
+    (stored - p.unmodulated_normalized_value()).abs() > 1e-6
 }
 
 param_map! {
@@ -451,6 +608,7 @@ param_map! {
     gate_attack => gate.attack_ms;
     gate_hold => gate.hold_ms;
     gate_release => gate.release_ms;
+    gate_breath => gate.breath_db;
     tune_on => tune.enabled;
     tune_key => tune.key;
     tune_scale => tune.scale;
@@ -460,6 +618,8 @@ param_map! {
     tune_formant => tune.formant_semi;
     tune_humanize => tune.humanize_pct;
     tune_flex => tune.flex_pct;
+    tune_rec => tune.rec;
+    tune_ref => tune.reference_cents;
     eq_on => eq.enabled;
     hpf => eq.hpf_hz;
     hpf_slope => eq.hpf_slope;
@@ -475,6 +635,11 @@ param_map! {
     ds_freq => deesser.freq_hz;
     ds_thresh => deesser.threshold_db;
     ds_range => deesser.range_db;
+    lvl_on => level.enabled;
+    lvl_target => level.target_db;
+    lvl_range => level.range_db;
+    lvl_fast => level.fast;
+    lvl_beat => level.beat_follow_pct;
     c1_on => comp1.enabled;
     c1_thresh => comp1.threshold_db;
     c1_ratio => comp1.ratio;
@@ -493,6 +658,9 @@ param_map! {
     sat_mode => saturation.mode;
     sat_drive => saturation.drive_db;
     sat_mix => saturation.mix_pct;
+    sat_bits => saturation.bits;
+    sat_rate => saturation.rate_hz;
+    sat_tone => saturation.tone_hz;
     tone_on => tone.enabled;
     low_freq => tone.low_hz;
     low_gain => tone.low_db;
@@ -502,6 +670,17 @@ param_map! {
     air_freq => tone.air_hz;
     air_gain => tone.air_db;
     tone_analog => tone.analog_pct;
+    stk_on => stack.enabled;
+    stk1_semi => stack.semi1;
+    stk1_level => stack.level1_pct;
+    stk1_pan => stack.pan1;
+    stk2_semi => stack.semi2;
+    stk2_level => stack.level2_pct;
+    stk2_pan => stack.pan2;
+    stk_in_key => stack.in_key;
+    stk_hpf => stack.hpf_hz;
+    stk_lpf => stack.lpf_hz;
+    stk_spread => stack.spread_ms;
     dbl_on => doubler.enabled;
     dbl_amount => doubler.amount_pct;
     dbl_width => doubler.width_pct;
@@ -516,6 +695,9 @@ param_map! {
     dly_hpf => delay.hpf_hz;
     dly_lpf => delay.lpf_hz;
     dly_duck => delay.duck_pct;
+    dly_mode => delay.mode;
+    dly_throw => delay.throw_pct;
+    dly_throw_beats => delay.throw_beats;
     rev_on => reverb.enabled;
     rev_size => reverb.size_pct;
     rev_decay => reverb.decay_s;
@@ -525,6 +707,7 @@ param_map! {
     rev_mix => reverb.mix_pct;
     rev_width => reverb.width_pct;
     rev_duck => reverb.duck_pct;
+    rev_throw => reverb.throw_pct;
     lim_on => limiter.enabled;
     lim_drive => limiter.drive_db;
     lim_ceiling => limiter.ceiling_db;
@@ -542,6 +725,116 @@ mod tests {
     }
 
     #[test]
+    fn apply_touches_only_changed_parameters() {
+        let p = VoxParams::default();
+        assert!(p.changed_by(&p.settings()).is_empty());
+        let mut s = p.settings();
+        s.reverb.mix_pct = 33.0;
+        s.tune.enabled = !s.tune.enabled;
+        assert_eq!(p.changed_by(&s), vec!["tune_on", "rev_mix"]);
+        // below the parameter's step: nothing to send
+        let mut s = p.settings();
+        s.output_gain_db += 0.01;
+        assert!(p.changed_by(&s).is_empty());
+        assert!(p.tune_on.flags().contains(ParamFlags::NON_AUTOMATABLE));
+    }
+
+    #[test]
+    fn new_parameters_round_trip() {
+        use crate::model::{DelayMode, LevelS, SatType, StackS};
+        // every parameter added in 1.4 reaches its field and keeps its value through the
+        // normalized value the host stores
+        let p = VoxParams::default();
+        let mut s = Settings::default();
+        s.gate.breath_db = 9.0;
+        s.tune.rec = true;
+        s.tune.reference_cents = -23.0;
+        s.level = LevelS { enabled: true, target_db: -14.0, range_db: 9.0, fast: true, beat_follow_pct: 40.0 };
+        s.saturation.mode = SatType::Bitcrush;
+        s.saturation.bits = 6.5;
+        s.saturation.rate_hz = 11025.0;
+        s.saturation.tone_hz = 7000.0;
+        s.stack = StackS {
+            enabled: true,
+            semi1: -12.0,
+            level1_pct: 60.0,
+            pan1: -80.0,
+            semi2: 4.0,
+            level2_pct: 25.0,
+            pan2: 30.0,
+            in_key: false,
+            hpf_hz: 300.0,
+            lpf_hz: 9000.0,
+            spread_ms: 22.0,
+        };
+        s.delay.mode = DelayMode::Reverse;
+        s.delay.throw_pct = 70.0;
+        s.delay.throw_beats = 2.5;
+        s.reverb.throw_pct = 45.0;
+        assert_eq!(
+            p.changed_by(&s),
+            vec![
+                "gate_breath", "tune_rec", "tune_ref", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
+                "sat_bits", "sat_rate", "sat_tone", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
+                "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
+            ]
+        );
+        p.load_like_host(&s);
+        assert!(p.changed_by(&s).is_empty(), "not restored: {:?}", p.changed_by(&s));
+        let back = p.settings();
+        let close = |a: f32, b: f32| (a - b).abs() <= 1e-3 * b.abs().max(1.0);
+        let (k, b) = (&s.stack, &back.stack);
+        for (a, b) in [
+            (back.gate.breath_db, s.gate.breath_db),
+            (back.tune.reference_cents, s.tune.reference_cents),
+            (back.level.target_db, s.level.target_db),
+            (back.level.range_db, s.level.range_db),
+            (back.level.beat_follow_pct, s.level.beat_follow_pct),
+            (back.saturation.bits, s.saturation.bits),
+            (back.saturation.rate_hz, s.saturation.rate_hz),
+            (back.saturation.tone_hz, s.saturation.tone_hz),
+            (b.semi1, k.semi1),
+            (b.level1_pct, k.level1_pct),
+            (b.pan1, k.pan1),
+            (b.semi2, k.semi2),
+            (b.level2_pct, k.level2_pct),
+            (b.pan2, k.pan2),
+            (b.hpf_hz, k.hpf_hz),
+            (b.lpf_hz, k.lpf_hz),
+            (b.spread_ms, k.spread_ms),
+            (back.delay.throw_pct, s.delay.throw_pct),
+            (back.delay.throw_beats, s.delay.throw_beats),
+            (back.reverb.throw_pct, s.reverb.throw_pct),
+        ] {
+            assert!(close(a, b), "{a} != {b}");
+        }
+        assert!(back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
+        assert_eq!((back.saturation.mode, back.delay.mode), (SatType::Bitcrush, DelayMode::Reverse));
+        // REC changes the latency: like Tune On, not automatable
+        assert!(p.tune_rec.flags().contains(ParamFlags::NON_AUTOMATABLE));
+        // and the same through JSON (presets, AI state)
+        let js: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(js, s);
+    }
+
+    #[test]
+    fn damaged_ai_state_keeps_what_is_readable() {
+        // one unreadable field (here: the analysis from another version) costs only that field
+        let js = r#"{"chain_name":"Lucy","explanation":"x","history":[{"prompt":"p","chain_name":"c"}],
+                     "analysis":{"active_seconds":"lots"},"ab_b":true,"ab_other":{"chain_name":"A","settings":7}}"#;
+        let a: AiPersist = serde_json::from_str(js).unwrap();
+        assert_eq!(a.chain_name, "Lucy");
+        assert_eq!(a.history.len(), 1);
+        assert!(a.analysis.is_none());
+        assert!(a.ab_b);
+        let o = a.ab_other.unwrap();
+        assert_eq!(o.chain_name, "A");
+        assert_eq!(o.settings, Settings::default());
+        let empty: AiPersist = serde_json::from_str("{}").unwrap();
+        assert!(empty.history.is_empty() && empty.ab_other.is_none());
+    }
+
+    #[test]
     fn ai_state_ab_roundtrip_and_old_projects() {
         // projects saved by 1.0 have no A/B fields
         let old = r#"{"chain_name":"X","explanation":"","history":[],"analysis":null}"#;
@@ -551,7 +844,7 @@ mod tests {
         s.reverb.mix_pct = 33.0;
         let a = AiPersist {
             ab_b: true,
-            ab_other: Some(AbSide { settings: s.clone(), chain_name: "A-Seite".into(), explanation: String::new(), external: vec![] }),
+            ab_other: Some(AbSide { settings: s, chain_name: "A-Seite".into(), explanation: String::new(), external: vec![] }),
             ..a
         };
         let back: AiPersist = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();

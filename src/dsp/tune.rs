@@ -7,7 +7,7 @@
 //!    curve carries its input time, the correction hits the note it was measured on instead of
 //!    arriving ~20 ms late (which used to cause wobbles at every note change).
 //! 3. Synthesis, at a fixed latency:
-//!    - correction only: **varispeed**. The input is read at the corrected rate (16-tap windowed
+//!    - correction only: **varispeed**. The input is read at the corrected rate (32-tap windowed
 //!      sinc). When the read position drifts too far it jumps by whole pitch periods, with a short
 //!      crossfade at the best-matching point. No grains, so no phasiness or clicks; the formants
 //!      move by the small correction only, like the classic hardware/plugin auto-tuners.
@@ -29,6 +29,10 @@ const SWING: usize = 96;
 const MAX_CORR: f32 = 3.0;
 /// Size of the jumps the varispeed engine makes (rounded to whole periods), seconds.
 const JUMP_S: f64 = 0.010;
+/// REC mode: how far the varispeed engine reads behind the input (s), and the lowest pitch its
+/// splices are sized for (Hz; they jump by one period).
+const LIVE_S: f32 = 0.014;
+const LIVE_MIN_FREQ: f32 = 80.0;
 
 #[inline]
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -62,6 +66,10 @@ struct Point {
     /// pitch period (input samples), the last known one while unvoiced
     period: f32,
     voiced: bool,
+    /// target note (MIDI on the tuning grid), NaN if none
+    target: f32,
+    /// detected pitch (MIDI on the tuning grid), the last known one while unvoiced
+    midi: f32,
 }
 
 const CURVE: usize = 128;
@@ -75,7 +83,7 @@ struct Curve {
 
 impl Curve {
     fn new(period: f32) -> Self {
-        let idle = Point { t: 0.0, ct: 0.0, glide: 0.03, period, voiced: false };
+        let idle = Point { t: 0.0, ct: 0.0, glide: 0.03, period, voiced: false, target: f32::NAN, midi: f32::NAN };
         Self { p: [idle; CURVE], head: 0, count: 0, idle }
     }
 
@@ -112,12 +120,15 @@ impl Curve {
                 let b = self.p[(i + 1) % CURVE];
                 let f = ((t - a.t) / (b.t - a.t).max(1e-9)) as f32;
                 let near = if f < 0.5 { a } else { b };
+                let both = a.voiced && b.voiced;
                 return Point {
                     t,
                     ct: a.ct + (b.ct - a.ct) * f,
                     glide: near.glide,
                     period: a.period + (b.period - a.period) * f,
                     voiced: near.voiced,
+                    target: near.target,
+                    midi: if both { a.midi + (b.midi - a.midi) * f } else { near.midi },
                 };
             }
             i = (i + CURVE - 1) % CURVE;
@@ -145,14 +156,27 @@ struct Model {
     target: f32,
     queue: [PitchEstimate; LOOKAHEAD + 1],
     queued: usize,
-    p_prev: f32,
+    /// REC mode: every estimate is used at once, without the look-ahead queue
+    live: bool,
+    /// tuning reference: offset of the scale grid from A4 = 440 Hz (semitones)
+    ref_semi: f32,
+    /// the last voiced pitches (newest last), for the movement estimate
+    hist: [f32; HIST],
     vel: f32,
     /// pitch with the vibrato smoothed out (two-pole low-pass at about 2.5 Hz)
     c1: f32,
     c2: f32,
+    /// pitch minus centre at the last estimate, and the time (s) since the voice crossed its centre
+    side_prev: f32,
+    since_cross: f32,
     /// scale note the centre sits on, and for how long (s) it has stayed there
     centre_note: f32,
     held: f32,
+    /// time (s) since the target note last changed or the phrase started
+    note_age: f32,
+    /// a note change the vibrato guard holds back, and for how long (s) it has been asked for
+    pend_note: f32,
+    pending: f32,
     /// recent distances between pitch and centre, i.e. the vibrato swing
     devs: [f32; SWING],
     dev_len: usize,
@@ -162,6 +186,12 @@ struct Model {
     last_period: f32,
     midi: f32,
 }
+
+/// Earlier estimates the movement (Flex) estimate uses besides the current and coming ones.
+const HIST: usize = 3;
+/// How long (s) the vibrato guard may hold back a note change that keeps being asked for: a
+/// vibrato peak stays past the switch point for at most ~45 ms, a new note stays.
+const PENDING_S: f32 = 0.065;
 
 impl Model {
     fn new(sr: f32, hop_s: f32) -> Self {
@@ -180,16 +210,23 @@ impl Model {
             target: f32::NAN,
             queue: [PitchEstimate { freq: 0.0, clarity: 0.0, rms: 0.0, time: 0.0 }; LOOKAHEAD + 1],
             queued: 0,
-            p_prev: 0.0,
+            live: false,
+            ref_semi: 0.0,
+            hist: [f32::NAN; HIST],
             vel: 0.0,
             c1: 0.0,
             c2: 0.0,
+            side_prev: 0.0,
+            since_cross: 0.0,
             devs: [0.0; SWING],
             dev_len: ((0.45 / hop_s).round() as usize).clamp(8, SWING),
             dev_i: 0,
             dev_n: 0,
             centre_note: f32::NAN,
             held: 0.0,
+            note_age: 0.0,
+            pend_note: f32::NAN,
+            pending: 0.0,
             last_ct: 0.0,
             last_period: sr / 200.0,
             midi: 0.0,
@@ -203,8 +240,16 @@ impl Model {
         self.queued = 0;
         self.vel = 0.0;
         self.held = 0.0;
+        self.note_age = 0.0;
+        self.pending = 0.0;
         self.dev_n = 0;
         self.last_ct = 0.0;
+    }
+
+    /// REC mode on/off: estimates queued for the look-ahead are dropped (the curve just skips them).
+    fn set_live(&mut self, on: bool) {
+        self.live = on;
+        self.queued = 0;
     }
 
     /// A new phrase: target and centre start at the voice, the vibrato is measured afresh.
@@ -213,13 +258,22 @@ impl Model {
         self.centre_note = self.target;
         self.c1 = p;
         self.c2 = p;
+        self.side_prev = 0.0;
+        self.since_cross = 0.0;
         self.held = 0.0;
+        self.note_age = 0.0;
+        self.pending = 0.0;
         self.dev_n = 0;
         self.vel = 0.0;
+        self.hist = [f32::NAN; HIST];
     }
 
-    /// Takes the newest estimate; returns the curve point for the estimate `LOOKAHEAD` before it.
+    /// Takes the newest estimate; returns the curve point for the estimate `LOOKAHEAD` before it
+    /// (in REC mode for the newest one).
     fn push(&mut self, e: PitchEstimate) -> Option<Point> {
+        if self.live {
+            return Some(self.update(&e, &[f32::NAN; LOOKAHEAD]));
+        }
         if self.queued <= LOOKAHEAD {
             self.queue[self.queued] = e;
             self.queued += 1;
@@ -233,7 +287,7 @@ impl Model {
         let mut ahead = [f32::NAN; LOOKAHEAD];
         for (a, f) in ahead.iter_mut().zip(&self.queue[1..]) {
             if f.freq > 0.0 && f.clarity >= 0.55 && f.rms >= 0.0008 {
-                *a = freq_to_midi(f.freq);
+                *a = freq_to_midi(f.freq) - self.ref_semi;
             }
         }
         let cur = self.queue[0];
@@ -248,15 +302,32 @@ impl Model {
             self.voiced = false;
             self.uv_time += self.hop_s;
             // hold the correction across short gaps (consonants, dropouts), then let it go
-            let ct = if self.uv_time <= 0.045 { self.last_ct } else { 0.0 };
-            return Point { t: e.time, ct, glide: self.retune_s.max(0.03), period: self.last_period, voiced: false };
+            let hold = self.uv_time <= 0.045;
+            let ct = if hold { self.last_ct } else { 0.0 };
+            let target = if hold { self.target } else { f32::NAN };
+            let glide = self.retune_s.max(0.03);
+            return Point { t: e.time, ct, glide, period: self.last_period, voiced: false, target, midi: self.midi };
         }
-        let p = freq_to_midi(e.freq);
+        let mut p = freq_to_midi(e.freq) - self.ref_semi;
+        let mut freq = e.freq;
         if !self.voiced {
             if self.uv_time > 0.12 || !self.target.is_finite() {
                 self.start_phrase(p);
             }
-            self.p_prev = p;
+            self.hist = [f32::NAN; HIST];
+        } else if (p - self.c2).abs() > 6.0 {
+            // an octave slip of the detector that the next estimates do not share: keep the
+            // voice's octave (it would move the note, the centre and the vibrato measure)
+            let pf = p + 12.0 * ((self.c2 - p) / 12.0).round();
+            let (mut seen, mut back) = (0, 0);
+            for &a in ahead.iter().filter(|a| a.is_finite()) {
+                seen += 1;
+                back += ((a - pf).abs() < 3.0) as usize;
+            }
+            if seen >= 2 && back == seen {
+                freq *= ((pf - p) / 12.0).exp2();
+                p = pf;
+            }
         }
         self.voiced = true;
         self.uv_time = 0.0;
@@ -278,10 +349,22 @@ impl Model {
         } else {
             self.held += self.hop_s;
         }
-        let dev = (p - centre).abs();
+        // time since the voice last crossed its centre (a vibrato does so every ~90 ms, a bend not)
+        let side = p - centre;
+        if side.abs() < 0.02 || side * self.side_prev < 0.0 {
+            self.since_cross = 0.0;
+        } else {
+            self.since_cross += self.hop_s;
+        }
+        self.side_prev = side;
+        let dev = side.abs();
         let swing = self.devs[..self.dev_n].iter().fold(0.0f32, |m, &d| m.max(d));
-        if self.held >= 0.2 {
-            // only once the centre has settled on the note, so its glide there does not count
+        // the swing before the last 0.1 s: the start of a move away does not count as vibrato
+        let recent = (0.1 / self.hop_s) as usize;
+        let swing_old = (recent..self.dev_n).map(|k| self.devs[(self.dev_i + self.dev_len - 1 - k) % self.dev_len]).fold(0.0f32, f32::max);
+        if self.held >= 0.2 && dev < 1.5 {
+            // only once the centre has settled on the note, so its glide there does not count;
+            // and no detector slips (a ±12 st "vibrato" would hold back every note change)
             self.devs[self.dev_i] = dev;
             self.dev_i = (self.dev_i + 1) % self.dev_len;
             self.dev_n = (self.dev_n + 1).min(self.dev_len);
@@ -291,6 +374,7 @@ impl Model {
         // vibrato peak or glitch that turns back within the next 15 ms keeps the note)
         let need = 0.24;
         let cand = nearest_note(p, self.key, self.mask);
+        let mut switched = false;
         if cand != self.target {
             let margin = (p - self.target).abs() - (p - cand).abs();
             if margin > need {
@@ -305,36 +389,96 @@ impl Model {
                     mf > need - 0.25 || (pf - p) * dir > 0.0
                 });
                 // on a held note, a swing away from it that is no wider than the vibrato so far
-                // is the vibrato, not a new note (no warbling between neighbour notes). Once the
-                // centre itself moves over, the held time restarts and the switch goes through.
+                // is the vibrato, not a new note (no warbling between neighbour notes). A real
+                // change gets through once the centre moves over (the held time restarts) or once
+                // it has been asked for longer than a vibrato peak lasts.
                 let measured = self.dev_n as f32 * self.hop_s >= 0.15;
                 let vibrato = self.held > 0.4
                     && measured
                     && self.target == self.centre_note
                     && cand != self.centre_note
                     && dev <= (swing * 1.15).max(swing + 0.1);
-                if lasts && !vibrato {
-                    self.target = cand;
+                if cand != self.pend_note {
+                    self.pend_note = cand;
+                    self.pending = 0.0;
                 }
+                self.pending += self.hop_s;
+                if lasts && (!vibrato || self.pending >= PENDING_S - 1e-4) {
+                    self.target = cand;
+                    switched = true;
+                }
+            } else {
+                self.pending = 0.0;
             }
+        } else {
+            self.pending = 0.0;
+        }
+        if switched {
+            self.note_age = 0.0;
+            self.pending = 0.0;
+        } else {
+            self.note_age += self.hop_s;
         }
 
-        // movement (semitones/s)
-        let v = (p - self.p_prev).abs() / self.hop_s;
-        self.vel += (v - self.vel) * 0.5;
-        self.p_prev = p;
+        // movement (semitones/s): slope over the last, the current and the coming estimates, so
+        // the detector's jitter does not read as movement (octave slips folded, glitches left out)
+        let near = |q: f32| -> Option<f32> {
+            if !q.is_finite() {
+                return None;
+            }
+            let q = if (q - p).abs() > 6.0 { q + 12.0 * ((p - q) / 12.0).round() } else { q };
+            ((q - p).abs() <= 6.0).then_some(q)
+        };
+        let (mut sx, mut sy, mut sxx, mut sxy, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut add = |x: f32, y: f32| {
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+            cnt += 1.0;
+        };
+        for (k, &q) in self.hist.iter().enumerate() {
+            if let Some(q) = near(q) {
+                add(k as f32 - HIST as f32, q - p);
+            }
+        }
+        add(0.0, 0.0);
+        for (k, &q) in ahead.iter().enumerate() {
+            if let Some(q) = near(q) {
+                add(k as f32 + 1.0, q - p);
+            }
+        }
+        let den = cnt * sxx - sx * sx;
+        let slope = if den > 1e-6 { (cnt * sxy - sx * sy) / den } else { 0.0 };
+        self.vel += ((slope / self.hop_s).abs() - self.vel) * 0.5;
+        self.hist.copy_within(1.., 0);
+        self.hist[HIST - 1] = p;
 
-        // Flex: only pull when the voice is near the note and not in the middle of a move
+        // Flex: only pull when the voice is near the note and not in the middle of a move. On a
+        // held note with a vibrato the distance counts from the note's centre and its speed is
+        // not looked at (so the pull does not switch on and off with every swing), and the reach
+        // widens a little; a voice that stops crossing its centre is moving away, and then the
+        // voice itself and its speed count.
         let f = self.flex;
-        let reach = 0.35 + 3.0 * (1.0 - f) * (1.0 - f);
-        let w_near = 1.0 - smoothstep(0.5 * reach, reach, (p - self.target).abs());
-        let w_still = 1.0 - f * smoothstep(12.0, 40.0, self.vel);
+        let hold_w = if self.centre_note == self.target {
+            smoothstep(0.1, 0.25, self.note_age.min(self.held))
+                * smoothstep(0.06, 0.12, swing_old)
+                * (1.0 - smoothstep(0.09, 0.15, self.since_cross))
+        } else {
+            0.0
+        };
+        let reach = (0.35 + 3.0 * (1.0 - f) * (1.0 - f)) * (1.0 + 0.5 * hold_w);
+        let d_voice = (p - self.target).abs();
+        let dist = d_voice + hold_w * ((centre - self.target).abs() - d_voice);
+        let w_near = 1.0 - smoothstep(0.5 * reach, reach, dist);
+        let w_still = 1.0 - f * (1.0 - hold_w) * smoothstep(5.0, 12.0, self.vel);
         let ct = (self.strength * w_near * w_still * (self.target - p)).clamp(-MAX_CORR, MAX_CORR);
         self.last_ct = ct;
-        // Humanize: held notes glide much more slowly, so their natural movement stays
-        let glide = self.retune_s + self.humanize * 0.4 * smoothstep(0.08, 0.4, self.held);
-        self.last_period = self.sr / e.freq;
-        Point { t: e.time, ct, glide, period: self.last_period, voiced: true }
+        // Humanize: notes that are held glide much more slowly, so their natural movement stays;
+        // a new note is reached at the normal speed first
+        let glide = self.retune_s + self.humanize * 0.4 * smoothstep(0.08, 0.4, self.note_age);
+        self.last_period = self.sr / freq;
+        Point { t: e.time, ct, glide, period: self.last_period, voiced: true, target: self.target, midi: p }
     }
 }
 
@@ -342,7 +486,8 @@ impl Model {
 // Windowed-sinc interpolation
 // ---------------------------------------------------------------------------------------------
 
-const TAPS: usize = 16;
+/// 32 taps (Kaiser, beta 9): flat to ~0.8 of Nyquist; 16 taps rolled off from ~0.66.
+const TAPS: usize = 32;
 const PHASES: usize = 512;
 
 struct Sinc {
@@ -359,7 +504,7 @@ impl Sinc {
             }
             sum
         }
-        let beta = 8.0;
+        let beta = 9.0;
         let half = TAPS as f64 / 2.0;
         let mut t = vec![0.0f32; (PHASES + 1) * TAPS];
         for ph in 0..=PHASES {
@@ -432,6 +577,8 @@ struct Vari {
     glide: f32,
     coef: f32,
     tick: u32,
+    /// splices put off because the waveforms matched badly (L2)
+    retry: u32,
 }
 
 /// PSOLA state (transpose/formant).
@@ -442,6 +589,11 @@ struct Psola {
     marks: VecDeque<(i64, f32)>,
     last_mark: i64,
     last_voiced: bool,
+    /// first provisional mark (placed past the pitch curve for a grain that could not wait;
+    /// placed again once the curve covers it), `i64::MAX` if none; the last confirmed mark
+    prov_from: i64,
+    conf_mark: i64,
+    conf_voiced: bool,
     next_syn: f64,
     syn_voiced: bool,
     locked: bool,
@@ -450,7 +602,24 @@ struct Psola {
     last_a: i64,
     s1: f32,
     s2: f32,
+    /// Level match on voiced parts (see `Tuner::level`): energy of the input at the output's
+    /// analysis time and of the output, the gain, its weight (voiced 1, unvoiced 0), whether the
+    /// output is voiced (looked up every `LEVEL_TICK` samples), voiced samples seen
+    lv_in: f32,
+    lv_out: f32,
+    lv_gain: f32,
+    lv_w: f32,
+    lv_voiced: bool,
+    lv_n: u32,
+    lv_tick: u32,
+    /// one-pole coefficients: energies, gain, voiced weight
+    lv_c: f32,
+    lv_gc: f32,
+    lv_wc: f32,
 }
+
+/// How often the level match looks up whether the output is voiced (samples).
+const LEVEL_TICK: u32 = 32;
 
 pub struct Tuner {
     sr: f32,
@@ -469,7 +638,6 @@ pub struct Tuner {
     sinc: Sinc,
     var: Vari,
     ps: Psola,
-    use_psola: bool,
     want_psola: bool,
     fade: f32,
     fade_step: f32,
@@ -477,6 +645,36 @@ pub struct Tuner {
     shift_semi: f32,
     /// input samples read per output sample inside a PSOLA grain (formant scale factor)
     formant: f32,
+    /// REC mode (low latency, varispeed only): active and asked for
+    live: bool,
+    want_live: bool,
+    /// REC mode: nominal and smallest read delay, latency
+    d_live: f64,
+    d_min_live: f64,
+    lat_live: usize,
+    /// output samples still to keep silent after a reset (until real input reaches the read position)
+    hold: u32,
+    /// weight of the PSOLA engine (0 = varispeed only, 1 = PSOLA only; in between both run)
+    mix: f32,
+    mix_step: f32,
+    /// step of the coarse correlation searches (about one sample at 24 kHz)
+    cs: usize,
+    /// input time of the sample the last call emitted, and the pitch change applied to it (semitones)
+    out_t: f64,
+    out_semi: f32,
+}
+
+/// What the tune module emitted with the last sample (for pitched layers after it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TuneOut {
+    /// the emitted sample belongs to a voiced (pitched) part
+    pub voiced: bool,
+    /// target note (MIDI, tuning reference and transpose included), NaN if none
+    pub target: f32,
+    /// pitch of the emitted sample (MIDI, correction, transpose and reference included), NaN if unvoiced
+    pub midi: f32,
+    /// pitch period of the emitted sample in samples, the last known one while unvoiced
+    pub period: f32,
 }
 
 impl Tuner {
@@ -492,6 +690,7 @@ impl Tuner {
         let hann = (0..=hann_len)
             .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / hann_len as f32).cos())
             .collect();
+        let lat_live = (LIVE_S * sr).round() as usize;
         let mut t = Self {
             sr,
             det,
@@ -507,7 +706,7 @@ impl Tuner {
             p_max,
             uv_period: (sr * 0.004).round(),
             sinc: Sinc::new(),
-            var: Vari { pos: 0.0, xf: false, xf_pos: 0.0, xf_i: 0, xf_len: 1, xf_rho: 0.0, s1: 0.0, s2: 0.0, glide: -1.0, coef: 1.0, tick: 0 },
+            var: Vari { pos: 0.0, xf: false, xf_pos: 0.0, xf_i: 0, xf_len: 1, xf_rho: 0.0, s1: 0.0, s2: 0.0, glide: -1.0, coef: 1.0, tick: 0, retry: 0 },
             ps: Psola {
                 out: vec![0.0; size],
                 wsum: vec![0.0; size],
@@ -515,6 +714,9 @@ impl Tuner {
                 marks: VecDeque::with_capacity(1024),
                 last_mark: 0,
                 last_voiced: false,
+                prov_from: i64::MAX,
+                conf_mark: 0,
+                conf_voiced: false,
                 next_syn: 0.0,
                 syn_voiced: false,
                 locked: false,
@@ -523,20 +725,46 @@ impl Tuner {
                 last_a: 0,
                 s1: 0.0,
                 s2: 0.0,
+                lv_in: 0.0,
+                lv_out: 0.0,
+                lv_gain: 1.0,
+                lv_w: 0.0,
+                lv_voiced: false,
+                lv_n: 0,
+                lv_tick: 0,
+                lv_c: 1.0 - (-1.0 / (0.05 * sr)).exp(),
+                lv_gc: 1.0 - (-1.0 / (0.1 * sr)).exp(),
+                lv_wc: 1.0 - (-1.0 / (0.005 * sr)).exp(),
             },
-            use_psola: false,
             want_psola: false,
             fade: 1.0,
             fade_step: 1.0 / (0.004 * sr),
             shift_semi: 0.0,
             formant: 1.0,
+            live: false,
+            want_live: false,
+            d_live: lat_live as f64,
+            d_min_live: (TAPS + (0.002 * sr) as usize) as f64,
+            lat_live,
+            hold: 0,
+            mix: 0.0,
+            mix_step: 1.0 / (0.010 * sr),
+            cs: ((sr / 24000.0).round() as usize).max(1),
+            out_t: 0.0,
+            out_semi: 0.0,
         };
-        t.start_engine(1);
+        t.start_engines(1);
         t
     }
 
+    /// Latency in samples: 46 ms, or the REC-mode latency (~14 ms) as soon as REC mode is asked for
+    /// (the switch itself follows within a 4 ms fade).
     pub fn latency(&self) -> usize {
-        self.lat
+        if self.want_live {
+            self.lat_live
+        } else {
+            self.lat
+        }
     }
 
     pub fn reset(&mut self) {
@@ -544,9 +772,14 @@ impl Tuner {
         self.det.reset();
         self.model.reset();
         self.curve.clear();
-        self.use_psola = self.want_psola;
-        self.fade = 1.0;
-        self.start_engine(self.n + 1);
+        self.live = self.want_live;
+        self.model.set_live(self.live);
+        self.mix = if self.want_psola && !self.live { 1.0 } else { 0.0 };
+        // silent until real input reaches the read position, then a short fade-in (the fade
+        // used to run over the cleared buffer and the input then started as a hard step)
+        self.fade = 0.0;
+        self.hold = self.latency() as u32;
+        self.start_engines(self.n + 1);
     }
 
     pub fn set_params(&mut self, key: usize, scale: usize, speed_ms: f32, strength: f32) {
@@ -578,13 +811,39 @@ impl Tuner {
         self.want_psola = self.shift_semi != 0.0 || self.formant != 1.0;
     }
 
-    /// (detected MIDI note, applied correction in cents) for the GUI.
+    /// REC mode for monitoring while recording: ~14 ms latency instead of 46 ms. Each pitch is
+    /// used as soon as it is measured (no look-ahead) and only the varispeed engine runs: Pitch
+    /// moves the formants along, Formant is ignored. Switching fades out and in (4 ms each).
+    pub fn set_live(&mut self, on: bool) {
+        self.want_live = on;
+    }
+
+    /// Tuning reference in cents (-50..+50): moves the scale grid to A4 = 440 Hz * 2^(cents/1200),
+    /// for the note decisions and the corrections (a beat tuned 30 cents flat gets a voice to match).
+    pub fn set_reference(&mut self, cents: f32) {
+        self.model.ref_semi = if cents.is_finite() { cents.clamp(-50.0, 50.0) / 100.0 } else { 0.0 };
+    }
+
+    /// (detected MIDI note on the tuning grid, applied correction in cents) for the GUI.
     pub fn display(&self) -> Option<(f32, f32)> {
         if self.model.voiced {
-            let c = if self.use_psola { self.ps.s2 } else { self.var.s2 };
+            let c = if self.mix > 0.5 { self.ps.s2 } else { self.var.s2 };
             Some((self.model.midi, c * 100.0))
         } else {
             None
+        }
+    }
+
+    /// Pitch of the sample the last `process` call returned, at the input time it came from.
+    pub fn output_info(&self) -> TuneOut {
+        let cp = self.curve.at(self.out_t);
+        let r = self.model.ref_semi;
+        let shift = if self.live || self.mix > 0.5 { self.shift_semi } else { 0.0 };
+        TuneOut {
+            voiced: cp.voiced,
+            target: cp.target + r + shift,
+            midi: if cp.voiced { cp.midi + r + self.out_semi } else { f32::NAN },
+            period: cp.period * (-self.out_semi / 12.0).exp2(),
         }
     }
 
@@ -597,18 +856,42 @@ impl Tuner {
                 self.curve.push(pt);
             }
         }
-        // transpose/formant switched on or off: short fade, then the other engine
-        if self.want_psola != self.use_psola {
+        if self.hold > 0 {
+            // after a reset: nothing real to play yet (a REC switch can happen at once)
+            self.hold -= 1;
+            if self.want_live != self.live {
+                self.switch_live();
+            }
+        } else if self.want_live != self.live {
+            // REC mode switched (other latency): short fade out, then the other timing
             self.fade -= self.fade_step;
             if self.fade <= 0.0 {
                 self.fade = 0.0;
-                self.use_psola = self.want_psola;
-                self.start_engine(self.n);
+                self.switch_live();
             }
         } else if self.fade < 1.0 {
             self.fade = (self.fade + self.fade_step).min(1.0);
         }
-        let y = if self.use_psola { self.psola() } else { self.varispeed() };
+        // transpose/formant switched on or off: both engines run through a 10 ms crossfade
+        // (same latency, so no gap and no restart click)
+        let want = if self.want_psola && !self.live { 1.0 } else { 0.0 };
+        if self.mix != want {
+            if self.mix <= 0.0 {
+                self.start_psola(self.n);
+            } else if self.mix >= 1.0 {
+                self.start_vari(self.n);
+            }
+            self.mix = if want > self.mix { (self.mix + self.mix_step).min(1.0) } else { (self.mix - self.mix_step).max(0.0) };
+        }
+        let y = if self.mix <= 0.0 {
+            self.varispeed()
+        } else if self.mix >= 1.0 {
+            self.psola()
+        } else {
+            let (a, b) = (self.varispeed(), self.psola());
+            let (g1, g2) = xfade(self.mix, 0.6);
+            g1 * a + g2 * b
+        };
         if self.fade < 1.0 {
             y * self.fade
         } else {
@@ -616,24 +899,50 @@ impl Tuner {
         }
     }
 
-    /// (Re)starts the active engine so that the call that processes input sample `next` emits
-    /// the input sample `next - lat`.
-    fn start_engine(&mut self, next: i64) {
-        let start = next - self.lat as i64;
-        let ct = self.curve.at(start as f64).ct;
+    fn switch_live(&mut self) {
+        self.live = self.want_live;
+        self.model.set_live(self.live);
+        self.mix = if self.want_psola && !self.live { 1.0 } else { 0.0 };
+        self.start_engines(self.n);
+    }
+
+    /// (Re)starts the engine(s) in use so that the call that processes input sample `next`
+    /// emits the input sample `next - latency`.
+    fn start_engines(&mut self, next: i64) {
+        if self.mix < 1.0 {
+            self.start_vari(next);
+        }
+        if self.mix > 0.0 {
+            self.start_psola(next);
+        }
+    }
+
+    fn start_vari(&mut self, next: i64) {
+        let start = next as f64 - if self.live { self.d_live } else { self.d_nom };
+        let ct = self.curve.at(start).ct;
         let v = &mut self.var;
-        v.pos = start as f64;
+        v.pos = start;
         v.xf = false;
         v.s1 = ct;
         v.s2 = ct;
         v.glide = -1.0;
         v.tick = 0;
+        v.retry = 0;
+        self.out_t = start;
+    }
+
+    fn start_psola(&mut self, next: i64) {
+        let start = next - self.lat as i64;
+        let ct = self.curve.at(start as f64).ct;
         let p = &mut self.ps;
         p.out.iter_mut().for_each(|x| *x = 0.0);
         p.wsum.iter_mut().for_each(|x| *x = 0.0);
         p.marks.clear();
         p.last_mark = start - self.p_max as i64;
         p.last_voiced = false;
+        p.prov_from = i64::MAX;
+        p.conf_mark = p.last_mark;
+        p.conf_voiced = false;
         p.next_syn = start as f64;
         p.syn_voiced = false;
         p.locked = false;
@@ -649,6 +958,7 @@ impl Tuner {
     #[inline]
     fn varispeed(&mut self) -> f32 {
         let cp = self.curve.at(self.var.pos);
+        let shift = if self.live { self.shift_semi } else { 0.0 };
         let v = &mut self.var;
         if cp.glide != v.glide {
             v.glide = cp.glide;
@@ -656,9 +966,16 @@ impl Tuner {
         }
         v.s1 += v.coef * (cp.ct - v.s1);
         v.s2 += v.coef * (v.s1 - v.s2);
-        // one-cent dead band: in-tune material passes bit-exactly and the read position stays put
-        let c = v.s2.abs() - 0.01;
-        let ratio = if c <= 0.0 { 1.0 } else { (c.copysign(v.s2) * (1.0 / 12.0)).exp2() as f64 };
+        // dead band with a knee: in-tune material passes bit-exactly and the read position stays
+        // put (below 1 cent), and no correction comes out a cent short (1-2 cents ramp in)
+        let a = v.s2.abs();
+        let c = if a < 0.01 { 0.0 } else if a < 0.02 { 2.0 * (a - 0.01) } else { a };
+        let semi = c.copysign(v.s2) + shift;
+        let ratio = if semi == 0.0 { 1.0 } else { (semi * (1.0 / 12.0)).exp2() as f64 };
+        if self.mix <= 0.5 {
+            self.out_t = v.pos;
+            self.out_semi = semi;
+        }
         let mut y = self.sinc.read(&self.inp, self.mask, v.pos);
         v.pos += ratio;
         if v.xf {
@@ -681,91 +998,132 @@ impl Tuner {
         y
     }
 
-    /// Keeps the read position near the nominal latency: jumps by whole periods when it drifts.
+    /// Keeps the read position near the nominal delay: jumps by whole periods when it drifts.
     fn vari_check(&mut self, period: f32, voiced: bool) {
         let sr = self.sr as f64;
         let pos = self.var.pos;
+        let (d_nom, d_min, f_lo) = if self.live { (self.d_live, self.d_min_live, LIVE_MIN_FREQ) } else { (self.d_nom, self.d_min, MIN_FREQ) };
         // delay of the sample the next call reads
-        let d = (self.n + 1) as f64 - pos;
-        let per = (period as f64).clamp(sr / MAX_FREQ as f64, sr / MIN_FREQ as f64);
-        let j = (JUMP_S * sr / per).round().max(1.0) * per;
-        let lo = (self.d_nom - 0.5 * j - self.guard).max(self.d_min);
-        let hi = self.d_nom + 0.5 * j + self.guard;
-        if d < lo {
+        let now = (self.n + 1) as f64;
+        let d = now - pos;
+        let per = (period as f64).clamp(sr / MAX_FREQ as f64, sr / f_lo as f64);
+        // REC mode jumps by one period (it has little room), otherwise by about 10 ms
+        let j = if self.live { per } else { (JUMP_S * sr / per).round().max(1.0) * per };
+        let lo = (d_nom - 0.5 * j - self.guard).max(d_min);
+        let hi = d_nom + 0.5 * j + self.guard;
+        let to = if d < lo {
             // reading faster than the input arrives (pitch up): jump back
-            self.splice(pos - j, per);
-        } else if d > hi && d - j >= self.d_min {
+            Some(pos - j)
+        } else if d > hi && d - j >= d_min {
             // reading slower (pitch down): jump ahead
-            self.splice(pos + j, per);
-        } else if !voiced && (d - self.d_nom).abs() > 0.0005 * sr && self.quiet(pos) {
-            // in silence, go back to the exact nominal timing
+            Some(pos + j)
+        } else {
+            None
+        };
+        if let Some(to) = to {
+            // wherever the best match lies, the delay after the jump stays within [lo, hi]
+            let (p2, rho) = self.best_match(pos, to, per, (now - hi).ceil() as i64, (now - lo).floor() as i64);
+            // a bad match on a voiced sound: try again a little later while there is room
+            let room = if d < lo { d > (lo - self.guard).max(d_min + 32.0) } else { d < hi + self.guard };
+            if voiced && rho < 0.5 && self.var.retry < 4 && room {
+                self.var.retry += 1;
+                return;
+            }
             let v = &mut self.var;
+            v.retry = 0;
             v.xf = true;
-            v.xf_pos = (self.n + 1) as f64 - self.d_nom;
+            v.xf_pos = p2;
             v.xf_i = 0;
-            v.xf_len = (0.004 * sr) as u32;
-            v.xf_rho = 0.0;
+            v.xf_len = (1.5 * per).clamp(0.003 * sr, 0.010 * sr) as u32;
+            v.xf_rho = rho;
+        } else if !voiced && (d - d_nom).abs() > 0.0005 * sr {
+            // in silence, go back to the exact nominal timing (all the audio the crossfade
+            // touches has to be silent, not just the part around the read position)
+            let tgt = now - d_nom;
+            let xf = (0.004 * sr).round();
+            if self.quiet(pos.min(tgt) - xf, pos.max(tgt) + 2.0 * xf) {
+                let v = &mut self.var;
+                v.xf = true;
+                v.xf_pos = tgt;
+                v.xf_i = 0;
+                v.xf_len = xf as u32;
+                v.xf_rho = 0.0;
+            }
         }
     }
 
-    fn quiet(&self, pos: f64) -> bool {
-        let b = pos as i64;
+    /// Whether the input between positions `a` and `b` (at most up to the newest sample) is silent.
+    fn quiet(&self, a: f64, b: f64) -> bool {
+        let (a, b) = (a.floor() as i64, (b.ceil() as i64).min(self.n));
+        let step = self.cs as i64;
+        let limit = 1e-7 * ((b - a).max(0) / step + 1) as f32;
         let mut e = 0.0f32;
-        for j in -128..128 {
-            let v = self.inp[((b + j) as usize) & self.mask];
+        let mut i = a;
+        while i <= b {
+            let v = self.inp[(i as usize) & self.mask];
             e += v * v;
+            if e > limit {
+                return false;
+            }
+            i += step;
         }
-        e < 256.0 * 1e-7
+        true
     }
 
-    fn splice(&mut self, to: f64, per: f64) {
-        let (p2, rho) = self.best_match(self.var.pos, to, per);
-        let sr = self.sr as f64;
-        let v = &mut self.var;
-        v.xf = true;
-        v.xf_pos = p2;
-        v.xf_i = 0;
-        v.xf_len = (1.5 * per).clamp(0.003 * sr, 0.010 * sr) as u32;
-        v.xf_rho = rho;
-    }
-
-    /// Position near `to` (within half a period) whose waveform matches the one at `from` best,
-    /// with the same fractional part; plus the normalised correlation there.
-    fn best_match(&self, from: f64, to: f64, per: f64) -> (f64, f32) {
+    /// Position near `to` (within half a period, and within `o_min..=o_max`) whose waveform
+    /// matches the one at `from` best, with the same fractional part; plus the normalised
+    /// correlation there. A coarse search in steps of about one sample at 24 kHz, then a fine one
+    /// around its best, so the cost does not grow with the sample rate.
+    fn best_match(&self, from: f64, to: f64, per: f64, o_min: i64, o_max: i64) -> (f64, f32) {
         let fb = from.floor();
         let frac = from - fb;
-        let b = fb as i64;
         let t0 = to.floor() as i64;
         let r = ((0.5 * per) as i64).max(1);
-        let win = (per as usize).clamp(48, (0.008 * self.sr) as usize);
-        let step = if per > 320.0 { 2 } else { 1 };
-        let js = if win > 192 { 2 } else { 1 };
-        let (x, m) = (&self.inp, self.mask);
-        let mut e1 = 0.0f32;
-        for j in (0..win).step_by(js) {
-            let a = x[((b + j as i64) as usize) & m];
-            e1 += a * a;
+        let (lo, hi) = ((t0 - r).max(o_min), (t0 + r).min(o_max));
+        if lo > hi {
+            return (t0.clamp(o_min, o_max.max(o_min)) as f64 + frac, 0.0);
         }
-        let mut best = (0i64, f32::MIN, 0.0f32);
-        let mut dlt = -r;
-        while dlt <= r {
-            let o = t0 + dlt;
-            let (mut c, mut e2) = (0.0f32, 0.0f32);
+        let win = (per as i64).clamp(48, (0.008 * self.sr) as i64);
+        // the compared stretches end at the newest input sample at the latest (REC mode)
+        let back = (hi + win - self.n).max(0);
+        let b = fb as i64 - back;
+        let ncc = |o: i64, js: usize| -> f32 {
+            let (x, m) = (&self.inp, self.mask);
+            let (mut c, mut e1, mut e2) = (0.0f32, 0.0f32, 0.0f32);
             for j in (0..win).step_by(js) {
-                let a = x[((b + j as i64) as usize) & m];
-                let q = x[((o + j as i64) as usize) & m];
+                let a = x[((b + j) as usize) & m];
+                let q = x[((o - back + j) as usize) & m];
                 c += a * q;
+                e1 += a * a;
                 e2 += q * q;
             }
-            let rho = c / (e1 * e2).sqrt().max(1e-12);
-            // a slight preference for the plain whole-period jump
-            let score = rho - 0.05 * dlt.abs() as f32 / r as f32;
-            if score > best.1 {
-                best = (dlt, score, rho);
+            c / (e1 * e2).sqrt().max(1e-12)
+        };
+        // a slight preference for the plain whole-period jump
+        let score = |o: i64, rho: f32| rho - 0.05 * (o - t0).abs() as f32 / r as f32;
+        let cs = self.cs;
+        let mut best = (t0.clamp(lo, hi), f32::MIN, 0.0f32);
+        let mut o = lo;
+        while o <= hi {
+            let rho = ncc(o, cs);
+            let s = score(o, rho);
+            if s > best.1 {
+                best = (o, s, rho);
             }
-            dlt += step;
+            o += cs as i64;
         }
-        ((t0 + best.0) as f64 + frac, best.2)
+        if cs > 1 {
+            let c0 = best.0;
+            best.1 = f32::MIN;
+            for o in (c0 - cs as i64 + 1).max(lo)..=(c0 + cs as i64 - 1).min(hi) {
+                let rho = ncc(o, (cs / 2).max(1));
+                let s = score(o, rho);
+                if s > best.1 {
+                    best = (o, s, rho);
+                }
+            }
+        }
+        (best.0 as f64 + frac, best.2)
     }
 
     // ------------------------------------------------------------------ PSOLA
@@ -786,30 +1144,87 @@ impl Tuner {
     }
 
     /// Analysis marks, one per period, each at the point that best matches the previous one
-    /// (consistent marks = no roughness when grains are re-spaced).
+    /// (consistent marks = no roughness when grains are re-spaced). Marks are only placed where
+    /// the pitch curve already knows the pitch (placed with an older pitch, the first 20-35 ms of
+    /// every onset and leap got wrong marks); `extend_marks` places provisional ones beyond that for
+    /// grains that cannot wait, and those are placed again once the curve covers them.
     fn place_marks(&mut self) {
-        let n = self.n;
-        loop {
-            let lm = self.ps.last_mark;
-            let cp = self.curve.at(lm as f64);
-            let step = if cp.voiced { cp.period.clamp(self.sr / MAX_FREQ, self.p_max) } else { self.uv_period };
-            let exp = lm + step.round() as i64;
-            if exp + (step * 1.5) as i64 + 4 > n {
-                break;
-            }
-            let mut pos = exp;
-            if cp.voiced {
-                pos = if self.ps.last_voiced { self.align_mark(lm, exp, step) } else { self.peak_near(exp, step) };
-                pos = pos.max(lm + (step * 0.5) as i64);
-            }
+        let newest = self.curve.newest_t();
+        if self.ps.prov_from as f64 <= newest {
             let p = &mut self.ps;
-            p.marks.push_back((pos, step));
-            p.last_mark = pos;
-            p.last_voiced = cp.voiced;
-            if p.marks.len() > 800 {
-                p.marks.pop_front();
+            while p.marks.back().is_some_and(|m| m.0 >= p.prov_from) {
+                p.marks.pop_back();
+            }
+            p.prov_from = i64::MAX;
+            p.last_mark = p.conf_mark;
+            p.last_voiced = p.conf_voiced;
+        }
+        // a few correlation searches per call at most (a restart needs several marks at once)
+        let mut searches = 0;
+        while let Some(m) = self.next_mark(newest, searches < 3) {
+            searches += m.2 as usize;
+            self.push_mark(m, false);
+        }
+    }
+
+    /// Provisional marks up to `until`, with the newest pitch known.
+    fn extend_marks(&mut self, until: i64) {
+        while self.ps.last_mark < until {
+            let Some(m) = self.next_mark(f64::INFINITY, true) else { break };
+            if self.ps.prov_from == i64::MAX {
+                self.ps.prov_from = m.0;
+            }
+            self.push_mark(m, true);
+        }
+    }
+
+    fn push_mark(&mut self, (pos, step, voiced): (i64, f32, bool), provisional: bool) {
+        let p = &mut self.ps;
+        p.marks.push_back((pos, step));
+        p.last_mark = pos;
+        p.last_voiced = voiced;
+        if !provisional {
+            p.conf_mark = pos;
+            p.conf_voiced = voiced;
+        }
+        if p.marks.len() > 800 {
+            p.marks.pop_front();
+        }
+    }
+
+    /// The mark after the last one: (position, spacing, voiced), or None if it would lie past
+    /// `limit` (input time) or too close to the newest input. `search` = align by correlation.
+    fn next_mark(&self, limit: f64, search: bool) -> Option<(i64, f32, bool)> {
+        let lm = self.ps.last_mark;
+        let per = |q: &Point| q.period.clamp(self.sr / MAX_FREQ, self.p_max);
+        let cp = self.curve.at(lm as f64);
+        let mut step = if cp.voiced { per(&cp) } else { self.uv_period };
+        let mut exp = lm + step.round() as i64;
+        if exp as f64 > limit || exp + (step * 1.5) as i64 + 4 > self.n {
+            return None;
+        }
+        if !cp.voiced {
+            return Some((exp, step, false));
+        }
+        // the pitch may change before the next mark: take the mean period over the span and
+        // search wider after a big change (a leap restarts the marks at a peak)
+        let mut r = 0.2 * step;
+        let mut fresh = !self.ps.last_voiced;
+        let c2 = self.curve.at(exp as f64);
+        if c2.voiced {
+            let (p1, p2) = (step, per(&c2));
+            if (p2 / p1 - 1.0).abs() > 0.03 {
+                step = 0.5 * (p1 + p2);
+                exp = lm + step.round() as i64;
+                r = r.max(0.6 * (p2 - p1).abs());
+                fresh |= (p2 / p1).ln().abs() > 0.22;
+                if exp as f64 > limit || exp + (step * 1.5) as i64 + 4 > self.n {
+                    return None;
+                }
             }
         }
+        let pos = if fresh || !search { self.peak_near(exp, step) } else { self.align_mark(lm, exp, step, r) };
+        Some((pos.max(lm + (step * 0.5) as i64), step, true))
     }
 
     fn peak_near(&self, c: i64, step: f32) -> i64 {
@@ -824,25 +1239,40 @@ impl Tuner {
         best.0
     }
 
-    fn align_mark(&self, prev: i64, exp: i64, step: f32) -> i64 {
+    /// Position within `r` of `exp` whose waveform matches the one around `prev` best (coarse
+    /// search in steps of about one sample at 24 kHz, then a fine one).
+    fn align_mark(&self, prev: i64, exp: i64, step: f32, r: f32) -> i64 {
         let h = ((step * 0.5) as i64).max(8);
-        let r = ((step * 0.2) as i64).max(2);
-        let js = if h > 160 { 2 } else { 1 };
+        let r = (r as i64).max(2);
         let (x, m) = (&self.inp, self.mask);
-        let mut best = (exp, f32::MIN);
-        for c in exp - r..=exp + r {
+        let score = |c: i64, js: usize| {
             let (mut s, mut e) = (0.0f32, 0.0f32);
-            let mut j = -h;
-            while j < h {
+            for j in (-h..h).step_by(js) {
                 let a = x[((prev + j) as usize) & m];
                 let b = x[((c + j) as usize) & m];
                 s += a * b;
                 e += b * b;
-                j += js;
             }
-            let score = s / e.sqrt().max(1e-9);
-            if score > best.1 {
-                best = (c, score);
+            s / e.sqrt().max(1e-9)
+        };
+        let cs = self.cs;
+        let mut best = (exp, f32::MIN);
+        let mut c = exp - r;
+        while c <= exp + r {
+            let s = score(c, cs);
+            if s > best.1 {
+                best = (c, s);
+            }
+            c += cs as i64;
+        }
+        if cs > 1 {
+            let c0 = best.0;
+            best.1 = f32::MIN;
+            for c in (c0 - cs as i64 + 1).max(exp - r)..=(c0 + cs as i64 - 1).min(exp + r) {
+                let s = score(c, (cs / 2).max(1));
+                if s > best.1 {
+                    best = (c, s);
+                }
             }
         }
         best.0
@@ -876,10 +1306,18 @@ impl Tuner {
         self.ps.marks.iter().find(|(m, _)| *m > pos).copied()
     }
 
-    fn add_grain(&mut self, s: i64, a: i64, half: f32) {
+    /// One grain: input around `a` (half length `half`), windowed, written around `s`. `ratio`
+    /// is the pitch change of a re-spaced grain (0 for grains that keep their spacing).
+    ///
+    /// A grain lasts two periods of the slower of input (formant-scaled) and output. It used to
+    /// last two input periods also when the pitch went up: up to 2 x ratio / formant grains then
+    /// overlapped, and the new harmonics read the grain spectrum almost a harmonic away from the
+    /// voice's fundamental, where a 2-period window has nearly nothing (pitch +7 with formant -4:
+    /// 1.9 x f0, about -15 dB on a high voice; +12: -16 dB).
+    fn add_grain(&mut self, s: i64, a: i64, half: f32, ratio: f32) {
         let half = half.max(16.0);
         let f = self.formant;
-        let out_half = if f != 1.0 { (half / f).max(8.0) } else { half };
+        let out_half = if f != 1.0 || ratio > 1.0 { (half / f.max(ratio)).max(8.0) } else { half };
         let h = out_half as i64;
         let read_pos = self.n - self.lat as i64;
         for k in -h..=h {
@@ -892,13 +1330,7 @@ impl Tuner {
             } else {
                 // grain read faster (formants up) or slower (formants down) than it is written;
                 // the grain spacing still sets the pitch, so pitch and formants move independently
-                let off = k as f32 * f;
-                let i0 = off.floor();
-                let fr = off - i0;
-                let i0 = i0 as i64;
-                let x0 = self.inp[((a + i0) as usize) & self.mask];
-                let x1 = self.inp[((a + i0 + 1) as usize) & self.mask];
-                x0 + (x1 - x0) * fr
+                self.sinc.read(&self.inp, self.mask, a as f64 + (k as f32 * f) as f64)
             };
             let idx = ((s + k) as usize) & self.mask;
             self.ps.out[idx] += src * w;
@@ -920,6 +1352,8 @@ impl Tuner {
         self.place_marks();
         let n = self.n;
         let read = n - self.lat as i64;
+        // a grain may read this far past its centre + half length (interpolator taps)
+        let margin = TAPS as i64 / 2 + 2;
         loop {
             let s = self.ps.next_syn.round() as i64;
             let at = s - self.ps.off.round() as i64;
@@ -934,6 +1368,12 @@ impl Tuner {
                 let period = cp.period.clamp(self.sr / MAX_FREQ, self.p_max);
                 if !self.ps.syn_voiced {
                     // entering a voiced region: align the synthesis grid to a pitch mark
+                    if self.ps.last_mark < at {
+                        if !due {
+                            break;
+                        }
+                        self.extend_marks(at + (period * 0.5) as i64);
+                    }
                     let off = self.ps.off;
                     let Some((a0, _)) = self.nearest_mark(at) else { break };
                     let p = &mut self.ps;
@@ -943,19 +1383,24 @@ impl Tuner {
                     p.syn_voiced = true;
                     p.locked = false;
                 }
-                let ratio = self.grain_ratio(at, period / 1.0);
+                let ratio = self.grain_ratio(at, period);
                 if (ratio - 1.0).abs() < 1e-4 {
                     // no pitch change (formant only): walk the marks one by one, no time warp
                     if !self.ps.locked {
                         self.ps.off = (self.ps.last_s - self.ps.last_a) as f32;
                         self.ps.locked = true;
                     }
-                    let Some((a, per)) = self.mark_after(self.ps.last_a) else { break };
+                    let mut next = self.mark_after(self.ps.last_a);
+                    if next.is_none() && due {
+                        self.extend_marks(self.ps.last_a + (period * 1.5) as i64);
+                        next = self.mark_after(self.ps.last_a);
+                    }
+                    let Some((a, per)) = next else { break };
                     let s = a + self.ps.off.round() as i64;
-                    if a + per.ceil() as i64 + 2 > n {
+                    if a + per.ceil() as i64 + margin > n {
                         break;
                     }
-                    self.add_grain(s, a, per);
+                    self.add_grain(s, a, per, 0.0);
                     let p = &mut self.ps;
                     p.last_s = s;
                     p.last_a = a;
@@ -969,14 +1414,18 @@ impl Tuner {
                     }
                     let s = self.ps.next_syn.round() as i64;
                     let t = s - self.ps.off.round() as i64;
-                    if self.ps.last_mark < t + (period * 0.5) as i64 && !due {
-                        break;
+                    if self.ps.last_mark < t + (period * 0.5) as i64 {
+                        if !due {
+                            break;
+                        }
+                        // due: provisional marks past the pitch curve (placed again later)
+                        self.extend_marks(t + (period * 0.5) as i64);
                     }
                     let Some((a, spacing)) = self.nearest_mark(t) else { break };
-                    if a + spacing.ceil() as i64 + 2 > n {
+                    if a + spacing.ceil() as i64 + margin > n {
                         break;
                     }
-                    self.add_grain(s, a, spacing);
+                    self.add_grain(s, a, spacing, ratio);
                     let p = &mut self.ps;
                     p.last_s = s;
                     p.last_a = a;
@@ -993,17 +1442,21 @@ impl Tuner {
                 }
                 let per = self.uv_period;
                 let a = s - self.ps.off.round() as i64;
-                if a + per as i64 + 2 > n {
+                if a + per as i64 + margin > n {
                     break;
                 }
                 let _ = self.grain_ratio(a, per);
-                self.add_grain(s, a, per);
+                self.add_grain(s, a, per, 0.0);
                 // slowly return to zero offset (tiny, inaudible time warp on noise/silence)
                 let p = &mut self.ps;
                 let step = 0.2 * per;
                 p.off -= p.off.clamp(-step, step);
                 p.next_syn += per as f64;
             }
+        }
+        if self.mix > 0.5 {
+            self.out_t = (read - self.ps.off.round() as i64) as f64;
+            self.out_semi = self.ps.s2 + self.shift_semi;
         }
         // emit the sample `lat` behind the input
         let r = (read as usize) & self.mask;
@@ -1012,7 +1465,34 @@ impl Tuner {
         let y = if ws > 0.25 { p.out[r] / ws } else { p.out[r] * 4.0 };
         p.out[r] = 0.0;
         p.wsum[r] = 0.0;
-        y
+        self.level(y, read - self.ps.off.round() as i64)
+    }
+
+    /// Keeps the PSOLA output of voiced parts at the input's level. Re-spaced grains sample the
+    /// voice's spectrum at the new harmonics, so the level moves with the harmonics: a lowered
+    /// pitch leaves dips between the grains (up to -3.5 dB at -12 with formant +5), a voice whose
+    /// formant falls between its harmonics gets quieter. Both energies are measured on the same
+    /// time base (`t_in` = input time of the emitted sample), so the gain only follows the slow
+    /// ratio of the two; unvoiced parts (grains not re-spaced) keep their level and freeze it.
+    fn level(&mut self, y: f32, t_in: i64) -> f32 {
+        let p = &mut self.ps;
+        if p.lv_tick == 0 {
+            p.lv_voiced = self.curve.at(t_in as f64).voiced;
+        }
+        p.lv_tick = (p.lv_tick + 1) % LEVEL_TICK;
+        if p.lv_voiced {
+            let x = self.inp[(t_in as usize) & self.mask];
+            p.lv_in += (x * x - p.lv_in) * p.lv_c;
+            p.lv_out += (y * y - p.lv_out) * p.lv_c;
+            p.lv_n = p.lv_n.saturating_add(1);
+            // after 20 ms of voice the energies mean something; not on silence
+            if p.lv_n as f32 > 0.02 * self.sr && p.lv_in > 1e-9 && p.lv_out > 1e-12 {
+                let g = (p.lv_in / p.lv_out).sqrt().clamp(0.5, 4.0);
+                p.lv_gain += (g - p.lv_gain) * p.lv_gc;
+            }
+        }
+        p.lv_w += (if p.lv_voiced { 1.0 } else { 0.0 } - p.lv_w) * p.lv_wc;
+        y * (1.0 + (p.lv_gain - 1.0) * p.lv_w)
     }
 }
 
@@ -1438,6 +1918,43 @@ mod tests {
     }
 
     #[test]
+    fn pitch_and_formant_keep_the_level() {
+        // Grains two analysis periods long, overlapped at the shorter period of a raised pitch,
+        // read the voice's spectrum almost a harmonic away from its fundamental: pitch +7 with
+        // formant -4 came out ~15 dB quieter on a high voice, +12 ~16 dB.
+        let sr = 48000.0;
+        let rms = |v: &[f32]| (v[36000..].iter().map(|s| s * s).sum::<f32>() / v[36000..].len() as f32).sqrt();
+        let mut worst = (0.0f32, String::new());
+        // where the grains themselves lost the voice (pitch up), the level match only trims
+        let mut most = (1.0f32, String::new());
+        for f0 in [110.0f32, 196.0, 330.0] {
+            let x = vowel(sr, f0, 1000.0, 72000);
+            let r0 = rms(&x);
+            for p in [-12.0f32, -7.0, -4.0, 0.0, 4.0, 7.0, 12.0] {
+                for fm in [-6.0f32, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0] {
+                    let mut t = Tuner::new(sr);
+                    t.set_params(0, 0, 0.0, 0.0);
+                    t.set_shift(p, fm);
+                    t.reset();
+                    let mut gain = 1.0f32;
+                    let y: Vec<f32> = x.iter().map(|&v| (t.process(v), gain = gain.max(t.ps.lv_gain)).0).collect();
+                    let db = 20.0 * (rms(&y) / r0).log10();
+                    let at = format!("f0 {f0} Hz, pitch {p:+}, formant {fm:+}");
+                    if db.abs() > worst.0.abs() {
+                        worst = (db, at.clone());
+                    }
+                    if p > 0.0 && gain > most.0 {
+                        most = (gain, at);
+                    }
+                }
+            }
+        }
+        eprintln!("largest level change: {:+.2} dB at {}; largest level match with pitch up {:+.1} dB at {}", worst.0, worst.1, 20.0 * most.0.log10(), most.1);
+        assert!(worst.0.abs() < 2.0, "level changed by {:+.1} dB at {}", worst.0, worst.1);
+        assert!(most.0 < 2.0, "the grains lose {:+.1} dB at {}", 20.0 * most.0.log10(), most.1);
+    }
+
+    #[test]
     fn tiny_shift_values_use_the_varispeed_engine() {
         let mut t = Tuner::new(48000.0);
         t.set_shift(0.001, 0.001);
@@ -1445,5 +1962,396 @@ mod tests {
         assert!(!t.want_psola);
         t.set_shift(0.0, 1.0);
         assert!(t.want_psola);
+    }
+
+    /// Worst |pitch - note| (with its time) of the tracked output between `from` and `to` seconds,
+    /// and how many estimates that covers.
+    fn worst_off(sr: f32, y: &[f32], from: f32, to: f32, note: f32) -> (f32, f32, usize) {
+        let v: Vec<(f32, f32)> = track(sr, y)
+            .iter()
+            .filter(|(time, _)| (from..to).contains(&(*time as f32 / sr)))
+            .map(|&(time, m)| (time as f32 / sr, (m - note).abs()))
+            .collect();
+        let w = v.iter().fold((0.0f32, 0.0f32), |w, &(s, d)| if d > w.1 { (s, d) } else { w });
+        (w.0, w.1, v.len())
+    }
+
+    #[test]
+    fn psola_follows_onsets_and_leaps() {
+        // silence, A3, then up a fifth to E4, transposed +4 st: the first periods after the onset
+        // and after the leap must already have the new pitch (marks placed with the pitch of
+        // 20-35 ms earlier gave a chirp/buzz there)
+        for sr in [44100.0f32, 48000.0] {
+            let (on, leap, end) = (0.3f32, 0.7f32, 1.1f32);
+            let mut x = voice_curve(sr, |t| if t < leap { 57.0 } else { 64.0 }, (sr * end) as usize);
+            x[..(sr * on) as usize].iter_mut().for_each(|v| *v = 0.0);
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 0, 0.0, 0.0);
+            t.set_shift(4.0, 0.0);
+            t.reset();
+            let y = aligned(&mut t, &x);
+            for (start, stop, note) in [(on, leap, 61.0f32), (leap, end - 0.03, 68.0)] {
+                let (at, off, n) = worst_off(sr, &y, start + 0.012, stop, note);
+                let (_, _, early) = worst_off(sr, &y, start + 0.012, start + 0.04, note);
+                assert!(off < 0.3 && early >= 5, "{sr}: after {start} s: {off:.2} st off at {at:.3} s ({early} early of {n} estimates)");
+            }
+        }
+    }
+
+    #[test]
+    fn glide_after_a_held_vibrato_note_is_followed() {
+        // A3 (+15 c) held 0.8 s with a 5.5 Hz ±25 c vibrato, then a 110 ms glide up to B3 (55 ms
+        // per semitone): hard tune must take the new note when the voice arrives, not drag it back
+        // to A3 until the note centre has moved over
+        let sr = 48000.0;
+        let (g0, gl) = (0.8f32, 0.11f32);
+        let curve = move |t: f32| 57.15 + 2.0 * ((t - g0) / gl).clamp(0.0, 1.0) + 0.25 * (std::f32::consts::TAU * 5.5 * t).sin();
+        let x = voice_curve(sr, curve, (sr * 1.4) as usize);
+        let mut t = Tuner::new(sr);
+        t.set_params(0, 1, 0.0, 1.0); // C major: A3 -> B3
+        let y = aligned(&mut t, &x);
+        let arrive = g0 + gl;
+        let (at, off, n) = worst_off(sr, &y, arrive + 0.045, 1.38, 59.0);
+        assert!(n > 50 && off < 0.15, "B3 at {at:.3} s still {off:.2} st off ({n} estimates)");
+    }
+
+    #[test]
+    fn humanize_corrects_a_new_note_at_once() {
+        // A3 +30 c held 0.8 s, then a quick step to B3 -20 c: the new note gets the fast retune
+        // (the slow Humanize glide is for notes that are held), not the previous note's glide
+        let sr = 48000.0;
+        let step = 0.8f32;
+        let x = voice_curve(sr, move |t| 57.3 + 1.5 * smoothstep(step, step + 0.02, t), (sr * 1.4) as usize);
+        let mut t = Tuner::new(sr);
+        t.set_params(0, 1, 0.0, 1.0);
+        t.set_humanize(1.0, 0.0);
+        let y = aligned(&mut t, &x);
+        let (at, off, n) = worst_off(sr, &y, step + 0.05, step + 0.55, 59.0);
+        assert!(n > 50 && off < 0.12, "B3 at {at:.3} s still {off:.2} st off ({n} estimates)");
+    }
+
+    #[test]
+    fn flex_pulls_a_held_vibrato_note_evenly() {
+        // a held note 15 c sharp with a ±30 c vibrato: at Flex 100 % the pull must not switch on
+        // and off with every swing of the vibrato (stair-stepped warble)
+        let sr = 48000.0;
+        let x = voice_curve(sr, |t| 57.15 + 0.3 * (std::f32::consts::TAU * 5.5 * t).sin(), (sr * 1.6) as usize);
+        let mut t = Tuner::new(sr);
+        t.set_params(0, 0, 0.0, 1.0);
+        t.set_humanize(0.0, 1.0);
+        let y = aligned(&mut t, &x);
+        let v: Vec<f32> = track(sr, &y).iter().filter(|(time, _)| (0.6..1.5).contains(&(*time / sr as f64))).map(|p| p.1).collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let sd = (v.iter().map(|m| (m - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
+        assert!((mean - 57.0).abs() < 0.05 && sd < 0.06, "mean {mean:.3}, spread {sd:.3}");
+    }
+
+    /// Feeds the model one clear estimate per hop of the pitch curve `midi(frame)`; returns the
+    /// curve points with the input pitch of their frame.
+    fn model_run(m: &mut Model, sr: f32, frames: usize, midi: impl Fn(usize) -> f32) -> Vec<(Point, f32)> {
+        let hop = m.hop_s;
+        let mut out = Vec::new();
+        for k in 0..frames {
+            let f = 440.0 * 2f32.powf((midi(k) - 69.0) / 12.0);
+            let e = PitchEstimate { freq: f, clarity: 0.95, rms: 0.05, time: (k as f32 * hop * sr) as f64 };
+            if let Some(p) = m.push(e) {
+                let kk = (p.t / (hop * sr) as f64).round() as usize;
+                out.push((p, midi(kk)));
+            }
+        }
+        out
+    }
+
+    fn test_model(sr: f32, scale: usize, flex: f32) -> Model {
+        let mut m = Model::new(sr, PitchDetector::new(sr).hop_seconds());
+        m.mask = scale_mask(scale);
+        m.retune_s = 0.0;
+        m.flex = flex;
+        m
+    }
+
+    #[test]
+    fn octave_glitch_does_not_freeze_the_note() {
+        // one estimate an octave up on a held A3 must not count as a ±12 st vibrato that blocks
+        // the step to B3 that follows
+        let sr = 48000.0;
+        let mut m = test_model(sr, 1, 0.0);
+        let hop = m.hop_s;
+        let (glitch, step) = ((0.6 / hop) as usize, (0.8 / hop) as usize);
+        let vib = move |k: usize| 0.2 * (std::f32::consts::TAU * 5.5 * k as f32 * hop).sin();
+        let pts = model_run(&mut m, sr, (1.2 / hop) as usize, |k| {
+            if k == glitch {
+                69.1
+            } else if k < step {
+                57.1 + vib(k)
+            } else {
+                59.1 + vib(k)
+            }
+        });
+        for (p, midi) in &pts {
+            let k = (p.t / (hop * sr) as f64).round() as usize;
+            let want = if k < step { 57.0 } else { 59.0 };
+            if k != glitch && (k < step || k > step + 2) {
+                assert!((midi + p.ct - want).abs() < 0.01, "frame {k}: pitch {midi:.2} corrected by {:.2}, want {want}", p.ct);
+            }
+        }
+    }
+
+    #[test]
+    fn flex_ignores_detector_jitter() {
+        // a steady note 10 c sharp with ±15 c of estimate jitter: at Flex 100 % the pull must stay
+        // on (raw 5 ms differences read the jitter as fast movement and dropped it at random)
+        let sr = 48000.0;
+        let mut m = test_model(sr, 0, 1.0);
+        let mut rng = super::super::util::Rng::new(3);
+        let jit: Vec<f32> = (0..400).map(|_| 0.3 * (rng.next_f32() - 0.5)).collect();
+        let pts = model_run(&mut m, sr, 400, |k| 57.1 + jit[k]);
+        let late: Vec<&(Point, f32)> = pts.iter().filter(|(p, _)| p.t > 0.3 * sr as f64).collect();
+        let full = late.iter().filter(|(p, midi)| (midi + p.ct - 57.0).abs() < 0.02).count();
+        assert!(full * 100 >= late.len() * 95, "only {full} of {} estimates fully corrected", late.len());
+    }
+
+    #[test]
+    fn rec_mode_is_fast_and_still_corrects() {
+        for sr in [44100.0f32, 48000.0, 96000.0] {
+            let mut t = Tuner::new(sr);
+            t.set_live(true);
+            assert!(t.latency() as f32 / sr <= 0.016, "{sr}: REC latency {} ms", t.latency() as f32 / sr * 1000.0);
+            // the reported latency is the real one: zero amount passes the input through exactly
+            t.set_params(0, 0, 0.0, 0.0);
+            t.reset();
+            let x = voice_like(sr, 233.0, (sr * 0.5) as usize);
+            let mut y: Vec<f32> = x.iter().chain(std::iter::repeat_n(&0.0, t.latency())).map(|&v| t.process(v)).collect();
+            y.drain(..t.latency());
+            let n0 = (sr * 0.1) as usize;
+            assert!(x[n0..].iter().zip(&y[n0..]).all(|(a, b)| a == b), "{sr}: REC output is not the input delayed by latency()");
+            // a sharp note is corrected
+            let mut t = Tuner::new(sr);
+            t.set_live(true);
+            t.set_params(0, 0, 0.0, 1.0);
+            t.reset();
+            let x = voice_like(sr, 220.0 * 2f32.powf(35.0 / 1200.0), (sr * 1.5) as usize);
+            let y = run(&mut t, &x);
+            let cents = 1200.0 * (measure(sr, &y[(sr * 0.5) as usize..]) / 220.0).log2();
+            assert!(cents.abs() < 5.0, "{sr}: REC output {cents:+.1} cents off A3");
+        }
+        // transpose works in REC mode too (varispeed, formants move along)
+        let sr = 48000.0;
+        let mut t = Tuner::new(sr);
+        t.set_live(true);
+        t.set_params(0, 0, 0.0, 0.0);
+        t.set_shift(3.0, -2.0);
+        t.reset();
+        let x = voice_like(sr, 220.0, 96000);
+        let y = run(&mut t, &x);
+        let want = 220.0 * 2f32.powf(3.0 / 12.0);
+        let cents = 1200.0 * (measure(sr, &y[48000..]) / want).log2();
+        assert!(cents.abs() < 15.0, "REC +3 st: {cents:+.1} cents off");
+        let h = harmonic_share(sr, &y, want);
+        assert!(h > 0.99, "REC +3 st: harmonic share {h:.4}");
+    }
+
+    #[test]
+    fn toggling_rec_mode_is_safe() {
+        let sr = 48000.0;
+        let x = voice_curve(sr, |t| 57.3 + 2.0 * (t * 2.0).floor() % 3.0, (sr * 2.5) as usize);
+        for shift in [0.0f32, 4.0] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 1, 10.0, 1.0);
+            t.set_shift(shift, 0.0);
+            let mut y = Vec::new();
+            for (i, &v) in x.iter().enumerate() {
+                if i % 12000 == 0 {
+                    t.set_live((i / 12000) % 2 == 1);
+                    assert_eq!(t.latency(), if (i / 12000) % 2 == 1 { (0.014 * sr) as usize } else { t.lat });
+                }
+                y.push(t.process(v));
+            }
+            assert!(y.iter().all(|v| v.is_finite() && v.abs() < 1.0), "shift {shift}: blow-up");
+            let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+            let (a, b) = (rms(&y[30000..34000]), rms(&y[42000..46000]));
+            assert!(a > 0.05 && b > 0.05, "shift {shift}: levels {a} {b}");
+        }
+    }
+
+    #[test]
+    fn reference_moves_the_scale_grid() {
+        // a beat tuned 30 cents flat: a voice in tune with it stays, a voice at A = 440 Hz moves
+        let sr = 48000.0;
+        for (f_in, want) in [(220.0 * 2f32.powf(-30.0 / 1200.0), -30.0f32), (220.0, -30.0), (220.0 * 2f32.powf(-55.0 / 1200.0), -30.0)] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 0, 0.0, 1.0);
+            t.set_reference(-30.0);
+            let y = run(&mut t, &voice_like(sr, f_in, 72000));
+            let cents = 1200.0 * (measure(sr, &y[24000..]) / 220.0).log2();
+            assert!((cents - want).abs() < 3.0, "{f_in:.1} Hz: output at {cents:+.1} c, want {want:+.0} c");
+            let (note, corr) = t.display().unwrap();
+            assert!((note - 57.0 - (1200.0 * (f_in / 220.0).log2() + 30.0) / 100.0).abs() < 0.05, "display {note:.3}");
+            assert!(corr.is_finite());
+        }
+        let mut t = Tuner::new(sr);
+        t.set_reference(f32::NAN);
+        t.set_reference(80.0);
+        assert!((t.model.ref_semi - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn output_info_describes_the_emitted_sample() {
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0 * 2f32.powf(35.0 / 1200.0), 72000);
+        for (shift, live) in [(0.0f32, false), (5.0, false), (3.0, true)] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 1, 0.0, 1.0);
+            t.set_shift(shift, 0.0);
+            t.set_live(live);
+            t.reset();
+            let mut infos = Vec::new();
+            let y: Vec<f32> = x
+                .iter()
+                .map(|&v| {
+                    let o = t.process(v);
+                    infos.push(t.output_info());
+                    o
+                })
+                .collect();
+            let want = 57.0 + shift;
+            let f_out = measure(sr, &y[36000..]);
+            for o in &infos[40000..] {
+                assert!(o.voiced && o.target == want, "{shift}/{live}: {o:?}");
+                assert!((o.midi - want).abs() < 0.05, "{shift}/{live}: midi {:.3}, want {want}", o.midi);
+                assert!((o.period / (sr / f_out) - 1.0).abs() < 0.01, "{shift}/{live}: period {:.2}, output has {:.2}", o.period, sr / f_out);
+            }
+        }
+        // silence: unvoiced, no target, the period stays the last one
+        let mut t = Tuner::new(sr);
+        run(&mut t, &vec![0.0; 9600]);
+        let o = t.output_info();
+        assert!(!o.voiced && o.target.is_nan() && o.midi.is_nan() && o.period > 0.0, "{o:?}");
+    }
+
+    #[test]
+    fn reset_mid_signal_fades_in_without_a_step() {
+        // Tune switched on while the music plays (the host resets it): the output stays silent
+        // until real input reaches the read position, then fades in; no hard step 46 ms later
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0, 48000);
+        for shift in [0.0f32, 3.0] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 0, 10.0, 1.0);
+            t.set_shift(shift, 0.0);
+            run(&mut t, &x[..12000]);
+            t.reset();
+            let y = run(&mut t, &x[12000..]);
+            let lat = t.latency();
+            assert!(y[..lat].iter().all(|&v| v == 0.0), "{shift}: sound before the buffered input");
+            let ramp = (0.004 * sr) as usize;
+            let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            for (k, v) in y[lat..lat + ramp].iter().enumerate() {
+                assert!(v.abs() <= peak * (k + 2) as f32 / ramp as f32 + 1e-3, "{shift}: {k} samples into the fade: {v}");
+            }
+            let rms = (y[lat + ramp..].iter().map(|v| v * v).sum::<f32>() / (y.len() - lat - ramp) as f32).sqrt();
+            assert!(rms > 0.05, "{shift}: level {rms}");
+        }
+    }
+
+    #[test]
+    fn engine_switch_crossfades_without_a_gap() {
+        // transpose switched on and off (e.g. the knob moved through 0): no fade to silence
+        let sr = 48000.0;
+        let x = voice_like(sr, 200.0, 72000);
+        let mut t = Tuner::new(sr);
+        t.set_params(0, 0, 10.0, 1.0);
+        let mut y = Vec::new();
+        for (i, &v) in x.iter().enumerate() {
+            if i == 24000 {
+                t.set_shift(0.4, 0.0);
+            } else if i == 48000 {
+                t.set_shift(0.0, 0.0);
+            }
+            y.push(t.process(v));
+        }
+        let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        let steady = rms(&y[12000..20000]);
+        for k in (22000..60000).step_by(48) {
+            let r = rms(&y[k..k + 240]); // one period
+            assert!(r > 0.6 * steady && r < 1.4 * steady, "level {r:.3} vs {steady:.3} at sample {k}");
+        }
+    }
+
+    #[test]
+    fn corrections_are_not_a_cent_short() {
+        // the 1-cent dead band used to be subtracted from every correction
+        let sr = 48000.0;
+        let reference = measure(sr, &voice_like(sr, 220.0, 48000));
+        for off in [15.0f32, -25.0] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 0, 0.0, 1.0);
+            let y = run(&mut t, &voice_like(sr, 220.0 * 2f32.powf(off / 1200.0), 96000));
+            let cents = 1200.0 * (measure(sr, &y[48000..]) / reference).log2();
+            assert!(cents.abs() < 0.5, "{off:+} c in: output {cents:+.2} c off");
+        }
+    }
+
+    #[test]
+    fn sinc_is_flat_to_high_frequencies() {
+        let s = Sinc::new();
+        let n = 4096;
+        for fr in [0.3f64, 0.6, 0.75] {
+            let buf: Vec<f32> = (0..n).map(|i| (std::f64::consts::PI * fr * i as f64).sin() as f32).collect();
+            for frac in [0.25f64, 0.5, 0.8] {
+                let (mut e_out, mut e_ref) = (0.0f64, 0.0f64);
+                for i in 1000..3000 {
+                    let v = s.read(&buf, n - 1, i as f64 + frac) as f64;
+                    e_out += v * v;
+                    e_ref += (std::f64::consts::PI * fr * (i as f64 + frac)).sin().powi(2);
+                }
+                let db = 10.0 * (e_out / e_ref).log10();
+                assert!(db.abs() < 0.3, "{fr} of Nyquist at +{frac}: {db:+.2} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn works_at_192_khz() {
+        let sr = 192000.0;
+        let x = voice_like(sr, 110.0 * 2f32.powf(40.0 / 1200.0), (sr * 1.2) as usize);
+        for shift in [0.0f32, 4.0] {
+            let mut t = Tuner::new(sr);
+            t.set_params(0, 0, 0.0, 1.0);
+            t.set_shift(shift, 0.0);
+            t.reset();
+            let y = run(&mut t, &x);
+            let want = 110.0 * 2f32.powf(shift / 12.0);
+            let cents = 1200.0 * (measure(sr, &y[(sr * 0.5) as usize..]) / want).log2();
+            assert!(cents.abs() < 6.0, "192 kHz, shift {shift}: {cents:+.1} c off");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn cpu_estimate() {
+        // cargo test --release --lib -- --ignored cpu_estimate --nocapture
+        for sr in [48000.0f32, 192000.0] {
+            let x = voice_curve(sr, |t| 57.3 + 2.0 * (t * 3.0).floor() % 4.0 + 0.3 * (std::f32::consts::TAU * 5.5 * t).sin(), (sr * 4.0) as usize);
+            for (name, shift, fm, live) in [("vari", 0.0f32, 0.0f32, false), ("psola", 4.0, 2.0, false), ("rec", 3.0, 0.0, true)] {
+                let mut t = Tuner::new(sr);
+                t.set_params(0, 1, 0.0, 1.0);
+                t.set_shift(shift, fm);
+                t.set_live(live);
+                t.reset();
+                let t0 = std::time::Instant::now();
+                let mut worst = 0.0f64;
+                let mut acc = 0.0f32;
+                for c in x.chunks(64) {
+                    let b = std::time::Instant::now();
+                    for &v in c {
+                        acc += t.process(v);
+                    }
+                    worst = worst.max(b.elapsed().as_secs_f64());
+                }
+                let us = t0.elapsed().as_secs_f64() * 1e6 / x.len() as f64;
+                println!("{sr} {name}: {us:.3} us/sample, worst 64-block {:.1} us ({acc:.1})", worst * 1e6);
+            }
+        }
     }
 }

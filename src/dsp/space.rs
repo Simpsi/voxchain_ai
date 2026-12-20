@@ -1,8 +1,13 @@
-//! Width and space: doubler (ADT), tempo-synced stereo delay with ducking, FDN reverb.
+//! Width and space: doubler (micro-pitch double tracking), stack layers (pitched duplicates for
+//! vocal stacks), tempo-synced stereo delay (normal / reverse, auto-throw) with ducking, FDN reverb.
+//!
+//! No delay line is ever cleared in one go on the audio thread (that is several MiB at high sample
+//! rates): `reset()` only restarts a count of the samples written since, and every read of older
+//! data returns silence, exactly as if the buffer had been cleared.
 
 use super::biquad::{Biquad, Coeffs};
-use super::util::{sanitize, DelayLine, Rng, Smooth};
-use std::f32::consts::{PI, TAU};
+use super::util::{db_to_gain, sanitize, tc_coeff, DelayLine, Rng, Smooth};
+use std::f32::consts::{LN_10, LN_2, PI, SQRT_2, TAU};
 
 // ---------------------------------------------------------------------------------------------
 // Cheap sine LFO
@@ -37,62 +42,332 @@ impl Lfo {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Delay-line read that treats everything older than the last `valid` writes as silence.
+#[inline]
+fn tap(line: &DelayLine, d: usize, valid: usize) -> f32 {
+    if d < valid {
+        line.read_int(d)
+    } else {
+        0.0
+    }
+}
+
+/// Linear-interpolated read, same rule.
+#[inline]
+fn read_lin(line: &DelayLine, d: f32, valid: usize) -> f32 {
+    let d = d.max(0.0);
+    let i = d as usize;
+    if i + 1 < valid {
+        return line.read(d);
+    }
+    let a = tap(line, i, valid);
+    a + (tap(line, i + 1, valid) - a) * (d - i as f32)
+}
+
+/// Cubic (Hermite) read, same rule.
+#[inline]
+fn read_cub(line: &DelayLine, d: f32, valid: usize) -> f32 {
+    let d = d.max(1.0);
+    let i = d as usize;
+    if i + 2 < valid {
+        return line.read_cubic(d);
+    }
+    let f = d - i as f32;
+    let xm1 = tap(line, i - 1, valid);
+    let x0 = tap(line, i, valid);
+    let x1 = tap(line, i + 1, valid);
+    let x2 = tap(line, i + 2, valid);
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * f + c2) * f + c1) * f + x0
+}
+
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Soft limit for what goes into a delay line: unity gain for normal levels, saturating at ±2,
+/// so hot vocals reach the first echo undistorted and only runaway feedback gets squashed.
+#[inline]
+fn soft_limit(v: f32) -> f32 {
+    sanitize(2.0 * (0.5 * v).tanh())
+}
+
+/// `beats` quarter notes in seconds (a missing or odd tempo counts as 120 BPM).
+fn beats_to_seconds(beats: f32, tempo_bpm: f32) -> f32 {
+    let tempo = if tempo_bpm.is_finite() && tempo_bpm > 20.0 { tempo_bpm.min(999.0) } else { 120.0 };
+    beats * 60.0 / tempo
+}
+
+/// 12 dB/oct high-pass and (optionally) low-pass for two channels. Corner changes glide in
+/// octaves (~25 ms) and the coefficients follow every 8 samples, so automation never makes a
+/// running biquad jump far (no zipper noise, no clicks).
+struct Filters2 {
+    sr: f32,
+    hp: [Biquad; 2],
+    lp: [Biquad; 2],
+    use_lp: bool,
+    /// log2 of the corner frequencies, current and target
+    hp_cur: f32,
+    hp_tgt: f32,
+    lp_cur: f32,
+    lp_tgt: f32,
+    k: f32,
+    tick: u32,
+    moving: bool,
+}
+
+impl Filters2 {
+    fn new(sr: f32, hp_hz: f32, lp_hz: Option<f32>) -> Self {
+        let hp = Self::corner(sr, hp_hz);
+        let lp = Self::corner(sr, lp_hz.unwrap_or(20000.0));
+        let mut f = Self {
+            sr,
+            hp: [Biquad::default(); 2],
+            lp: [Biquad::default(); 2],
+            use_lp: lp_hz.is_some(),
+            hp_cur: hp,
+            hp_tgt: hp,
+            lp_cur: lp,
+            lp_tgt: lp,
+            k: tc_coeff(25.0, sr / 8.0),
+            tick: 0,
+            moving: false,
+        };
+        f.update();
+        f
+    }
+
+    fn corner(sr: f32, hz: f32) -> f32 {
+        let hz = if hz.is_finite() { hz } else { 1000.0 };
+        hz.clamp(10.0, sr * 0.45).log2()
+    }
+
+    fn set(&mut self, hp_hz: f32, lp_hz: f32) {
+        let hp = Self::corner(self.sr, hp_hz);
+        let lp = if self.use_lp { Self::corner(self.sr, lp_hz) } else { self.lp_tgt };
+        if hp != self.hp_tgt || lp != self.lp_tgt {
+            self.hp_tgt = hp;
+            self.lp_tgt = lp;
+            self.moving = true;
+        }
+    }
+
+    /// Jump to the targets (when nothing is playing through the filters).
+    fn snap(&mut self) {
+        if self.moving {
+            self.hp_cur = self.hp_tgt;
+            self.lp_cur = self.lp_tgt;
+            self.moving = false;
+            self.update();
+        }
+    }
+
+    fn update(&mut self) {
+        let c = Coeffs::highpass(self.sr, self.hp_cur.exp2(), 0.707);
+        self.hp.iter_mut().for_each(|b| b.set(c));
+        if self.use_lp {
+            let c = Coeffs::lowpass(self.sr, self.lp_cur.exp2(), 0.707);
+            self.lp.iter_mut().for_each(|b| b.set(c));
+        }
+    }
+
+    /// Advances the corner glide; call once per sample.
+    #[inline]
+    fn tick(&mut self) {
+        if !self.moving {
+            return;
+        }
+        self.tick += 1;
+        if self.tick < 8 {
+            return;
+        }
+        self.tick = 0;
+        let glide = |cur: f32, tgt: f32, k: f32| {
+            let v = tgt + (cur - tgt) * k;
+            if (v - tgt).abs() < 0.002 {
+                tgt
+            } else {
+                v
+            }
+        };
+        self.hp_cur = glide(self.hp_cur, self.hp_tgt, self.k);
+        self.lp_cur = glide(self.lp_cur, self.lp_tgt, self.k);
+        self.moving = self.hp_cur != self.hp_tgt || self.lp_cur != self.lp_tgt;
+        self.update();
+    }
+
+    #[inline]
+    fn process(&mut self, ch: usize, x: f32) -> f32 {
+        let y = self.hp[ch].process(x);
+        if self.use_lp {
+            self.lp[ch].process(y)
+        } else {
+            y
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hp.iter_mut().chain(self.lp.iter_mut()).for_each(|b| b.reset());
+    }
+}
+
+/// Slow random wander in about -1..1: a new random goal every 0.5-1.3 s, approached through two
+/// one-pole stages (no periodic wobble, no corners). `rate` = calls of `next()` per second.
+struct Drift {
+    rng: Rng,
+    goal: f32,
+    s1: f32,
+    value: f32,
+    left: u32,
+    k: f32,
+    rate: f32,
+}
+
+impl Drift {
+    fn new(seed: u32, rate: f32) -> Self {
+        let mut rng = Rng::new(seed);
+        let start = rng.next_f32() * 2.0 - 1.0;
+        Self { rng, goal: start, s1: start, value: start, left: 0, k: 1.0 - tc_coeff(250.0, rate), rate }
+    }
+
+    #[inline]
+    fn next(&mut self) -> f32 {
+        if self.left == 0 {
+            self.goal = self.rng.next_f32() * 2.0 - 1.0;
+            self.left = (self.rate * (0.5 + 0.8 * self.rng.next_f32())) as u32 + 1;
+        }
+        self.left -= 1;
+        self.s1 += (self.goal - self.s1) * self.k;
+        self.value += (self.s1 - self.value) * self.k;
+        self.value
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Doubler
 // ---------------------------------------------------------------------------------------------
 
-/// Two slowly modulated short delays of the (mono) vocal, panned left/right. This is the
-/// classic automatic double tracking trick: small pitch drift + timing offset = "second take".
+#[derive(Clone, Copy)]
+struct ShiftConst {
+    /// shortest delay a tap may be heard at
+    margin: f32,
+    span_min: f32,
+    span_max: f32,
+    /// length of a tap crossfade (samples)
+    xfade: f32,
+}
+
+/// One doubled voice: a two-tap delay-line pitch shifter with a constant small detune (a
+/// "second take" slightly sharp or flat, not a chorus wobble).
+struct MicroShift {
+    /// position in the shifter cycle (0..1); the second tap sits half a cycle away
+    phase: f32,
+    /// +1 = detuned up, -1 = down
+    dir: f32,
+    /// delay relative to the base delay
+    mul: f32,
+    drift: Drift,
+}
+
+impl MicroShift {
+    #[inline]
+    fn process(&mut self, line: &DelayLine, valid: usize, base: f32, cents: f32, k: &ShiftConst) -> f32 {
+        let c = self.dir * cents + self.drift.next() * (Doubler::DRIFT_CENTS + Doubler::DRIFT_REL * cents);
+        let a = c * (LN_2 / 1200.0);
+        let rate = a + 0.5 * a * a; // pitch ratio - 1
+        let center = base * self.mul;
+        // the audible part of each tap's sweep covers `span` samples around the centre
+        let span = (2.0 * (center - k.margin)).clamp(k.span_min, k.span_max);
+        // crossfade share of the cycle: always about `xfade` samples long, whatever the detune
+        let xf = (0.5 * k.xfade * rate.abs() / span).clamp(0.01, 0.25);
+        let cycle = span / (0.5 + xf);
+        self.phase += rate / cycle;
+        self.phase -= self.phase.floor();
+        let inv_xf = 1.0 / xf;
+        let mut y = 0.0;
+        for ph in [self.phase, (self.phase + 0.5).fract()] {
+            // trapezoid window around the middle of the cycle; the two taps always sum to 1 and
+            // a tap only jumps back (phase wrap) while it is silent
+            let g = smoothstep((0.25 + 0.5 * xf - (ph - 0.5).abs()) * inv_xf);
+            if g > 0.0 {
+                y += g * read_cub(line, center + cycle * (0.5 - ph), valid);
+            }
+        }
+        y
+    }
+}
+
+/// Two short pitch-shifted copies of the (mono) vocal, one a few cents sharp and one a few cents
+/// flat, at different short delays and panned left/right: automatic double tracking without the
+/// slow-chorus wobble of a modulated delay (which shows on hard-tuned notes).
 pub struct Doubler {
     sr: f32,
     line: DelayLine,
-    lfo1: Lfo,
-    lfo2: Lfo,
+    valid: usize,
+    voices: [MicroShift; 2],
+    k: ShiftConst,
     lp1: f32,
     lp2: f32,
     lp_c: f32,
     amount: Smooth,
-    width: f32,
+    width: Smooth,
     base: Smooth,
-    depth: f32,
+    cents: Smooth,
 }
 
 impl Doubler {
-    const RATE1: f32 = 0.31;
-    const RATE2: f32 = 0.43;
+    /// random pitch wander of each voice (cents): fixed part + share of the detune
+    const DRIFT_CENTS: f32 = 1.5;
+    const DRIFT_REL: f32 = 0.2;
 
     pub fn new(sr: f32) -> Self {
         let mut amount = Smooth::new(0.0);
         amount.set_time(25.0, sr);
         let mut base = Smooth::new(16.0 * 0.001 * sr);
         base.set_time(80.0, sr);
+        let mut width = Smooth::new(0.8);
+        width.set_time(30.0, sr);
+        let mut cents = Smooth::new(8.0);
+        cents.set_time(60.0, sr);
+        let ms = 0.001 * sr;
         Self {
             sr,
             line: DelayLine::new((sr * 0.12) as usize),
-            lfo1: Lfo::new(Self::RATE1, 0.0, sr),
-            lfo2: Lfo::new(Self::RATE2, 0.37, sr),
+            valid: 0,
+            voices: [
+                MicroShift { phase: 0.5, dir: 1.0, mul: 1.0, drift: Drift::new(0x0D0B_1E01, sr) },
+                MicroShift { phase: 0.3, dir: -1.0, mul: 1.37, drift: Drift::new(0x0D0B_1E02, sr) },
+            ],
+            k: ShiftConst { margin: 1.5 * ms, span_min: 1.0 * ms, span_max: 12.0 * ms, xfade: 40.0 * ms },
             lp1: 0.0,
             lp2: 0.0,
             lp_c: (-2.0 * PI * 9000.0f32.min(sr * 0.45) / sr).exp(),
             amount,
-            width: 0.8,
+            width,
             base,
-            depth: 0.0,
+            cents,
         }
     }
 
+    /// Forgets the audio in the delay line (constant time, nothing is cleared).
     pub fn reset(&mut self) {
-        self.line.clear();
+        self.valid = 0;
         self.lp1 = 0.0;
         self.lp2 = 0.0;
     }
 
     pub fn set_params(&mut self, amount: f32, width: f32, delay_ms: f32, detune_cents: f32) {
         self.amount.set_target(amount.clamp(0.0, 1.0));
-        self.width = width.clamp(0.0, 1.0);
+        self.width.set_target(width.clamp(0.0, 1.0));
         self.base.set_target(delay_ms.clamp(3.0, 50.0) * 0.001 * self.sr);
-        // peak pitch deviation of a sinusoidally modulated delay: dev = 2*pi*rate*depth (s)
-        let dev = detune_cents.clamp(0.0, 40.0) * std::f32::consts::LN_2 / 1200.0;
-        self.depth = dev / (TAU * Self::RATE1) * self.sr;
+        self.cents.set_target(detune_cents.clamp(0.0, 40.0));
     }
 
     /// False once it is switched off and faded out (then it can be skipped).
@@ -105,16 +380,17 @@ impl Doubler {
     #[inline]
     pub fn process(&mut self, x: f32) -> (f32, f32) {
         self.line.write(x);
+        self.valid = self.valid.saturating_add(1);
         let amount = self.amount.next();
         let base = self.base.next();
-        let d1 = base + self.depth * self.lfo1.next() + self.depth + 2.0;
-        let d2 = base * 1.37 + self.depth * (Self::RATE1 / Self::RATE2) * self.lfo2.next() + self.depth + 2.0;
-        let v1 = self.line.read_cubic(d1);
-        let v2 = self.line.read_cubic(d2);
+        let cents = self.cents.next();
+        let w = self.width.next();
+        let k = self.k;
+        let v1 = self.voices[0].process(&self.line, self.valid, base, cents, &k);
+        let v2 = self.voices[1].process(&self.line, self.valid, base, cents, &k);
         // keep the doubles a bit darker than the lead
         self.lp1 = v1 + (self.lp1 - v1) * self.lp_c;
         self.lp2 = v2 + (self.lp2 - v2) * self.lp_c;
-        let w = self.width;
         let g = amount * 0.75;
         let l = self.lp1 * (1.0 + w) * 0.5 + self.lp2 * (1.0 - w) * 0.5;
         let r = self.lp2 * (1.0 + w) * 0.5 + self.lp1 * (1.0 - w) * 0.5;
@@ -123,48 +399,382 @@ impl Doubler {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Stack layers
+// ---------------------------------------------------------------------------------------------
+
+/// One stack layer: a pitched duplicate of the vocal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackLayer {
+    /// Interval in semitones, -12..+12 (fractional is fine; the caller may change it per block).
+    pub semi: f32,
+    /// 0..1; a layer at 0 is skipped entirely.
+    pub level: f32,
+    /// -1 = left .. +1 = right (constant power, unity gain in the centre).
+    pub pan: f32,
+}
+
+/// Settings of the [`Stacker`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackSettings {
+    pub layers: [StackLayer; 2],
+    /// High-pass of the layers, 80..1000 Hz.
+    pub hpf_hz: f32,
+    /// Low-pass of the layers, 2..20 kHz.
+    pub lpf_hz: f32,
+    /// Timing spread 0..40 ms: layer 1 comes 0.32 x spread and layer 2 the full spread later
+    /// (8 and 25 ms at 25 ms), on top of the shifter's own ~10-20 ms.
+    pub spread_ms: f32,
+}
+
+impl Default for StackSettings {
+    fn default() -> Self {
+        Self {
+            layers: [
+                StackLayer { semi: 12.0, level: 0.0, pan: -0.5 },
+                StackLayer { semi: -12.0, level: 0.0, pan: 0.5 },
+            ],
+            hpf_hz: 150.0,
+            lpf_hz: 12000.0,
+            spread_ms: 15.0,
+        }
+    }
+}
+
+struct Layer {
+    /// interval (semitones), smoothed at control rate
+    semi: f32,
+    semi_tgt: f32,
+    ratio: f32,
+    gl: Smooth,
+    gr: Smooth,
+    /// share of the spread this layer is delayed by
+    offset: f32,
+    /// main tap delay and the tap fading out after a splice (samples)
+    d: f32,
+    d_old: f32,
+    fade: f32,
+    fade_step: f32,
+    drift: Drift,
+    on: bool,
+}
+
+impl Layer {
+    fn new(sr: f32, seed: u32, offset: f32) -> Self {
+        let mut g = Smooth::new(0.0);
+        g.set_time(20.0, sr);
+        Self {
+            semi: 0.0,
+            semi_tgt: 0.0,
+            ratio: 1.0,
+            gl: g,
+            gr: g,
+            offset,
+            d: 0.0,
+            d_old: 0.0,
+            fade: 0.0,
+            fade_step: 0.0,
+            drift: Drift::new(seed, sr / Stacker::CTL as f32),
+            on: false,
+        }
+    }
+
+    /// Splicing delay-line shifter: the main tap reads at `ratio` x speed (so formants move with
+    /// the pitch); when it leaves [lo, lo + j] it jumps by whole multiples of `j` (a whole number
+    /// of periods when the period is known, so it lands on the same point of the waveform) while
+    /// the old tap fades out over about `xf` samples.
+    #[inline]
+    fn shift(&mut self, line: &DelayLine, valid: usize, lo: f32, j: f32, xf: f32, room: f32) -> f32 {
+        let step = 1.0 - self.ratio;
+        self.d += step;
+        if self.fade <= 0.0 {
+            let hi = lo + j;
+            if self.d < lo || self.d > hi {
+                let n = if self.d < lo { ((lo - self.d) / j).ceil() } else { -((self.d - hi) / j).ceil() };
+                self.d_old = self.d;
+                self.d += n * j;
+                let speed = step.abs().max(1e-6);
+                // the old tap keeps moving: it must neither overlap the next splice nor (pitch up)
+                // run into the write position
+                let mut x = xf.min(0.9 * j / speed);
+                if step < 0.0 {
+                    x = x.min(room / speed);
+                }
+                self.fade = 1.0;
+                self.fade_step = 1.0 / x.max(8.0);
+            }
+        }
+        let y = read_cub(line, self.d, valid);
+        if self.fade > 0.0 {
+            self.d_old += step;
+            let g = smoothstep(self.fade);
+            self.fade -= self.fade_step;
+            y + (read_cub(line, self.d_old, valid) - y) * g
+        } else {
+            y
+        }
+    }
+}
+
+/// Stack layers: two pitched duplicates of the vocal (octaves, fifths, in-key harmonies; the
+/// "chipmunk" formant shift of +12 is part of the sound), each with level and pan, a shared
+/// band-pass, timing spread and slow random pitch drift so they sound like separate takes.
+///
+/// `process()` returns only the layers (stereo); the dry vocal is not touched or delayed.
+pub struct Stacker {
+    sr: f32,
+    line: DelayLine,
+    valid: usize,
+    layers: [Layer; 2],
+    filt: Filters2,
+    spread: Smooth,
+    duck: f32,
+    duck_up: f32,
+    duck_down: f32,
+    drift_cents: f32,
+    semi_k: f32,
+    tick: u32,
+    /// shortest delay of a main tap (samples): margin + room for a fading tap
+    lo: f32,
+    room: f32,
+    j_min: f32,
+    j_fixed: f32,
+    xf_min: f32,
+    xf_max: f32,
+    xf_unvoiced: f32,
+    p_min: f32,
+    p_max: f32,
+}
+
+impl Stacker {
+    /// gain of the layers on unvoiced sounds (consonants, breaths)
+    pub const UNVOICED_GAIN: f32 = 0.3;
+    /// control-rate period (intervals, drift)
+    const CTL: u32 = 8;
+
+    pub fn new(sr: f32) -> Self {
+        let ms = 0.001 * sr;
+        let mut spread = Smooth::new(15.0);
+        spread.set_time(100.0, sr);
+        let mut s = Self {
+            sr,
+            line: DelayLine::new((0.15 * sr) as usize),
+            valid: 0,
+            layers: [Layer::new(sr, 0x57AC_0001, 0.32), Layer::new(sr, 0x57AC_0002, 1.0)],
+            filt: Filters2::new(sr, 150.0, Some(12000.0)),
+            spread,
+            duck: 1.0,
+            duck_up: 1.0 - tc_coeff(8.0, sr),
+            duck_down: 1.0 - tc_coeff(30.0, sr),
+            drift_cents: 5.0,
+            semi_k: tc_coeff(15.0, sr / Self::CTL as f32),
+            tick: 0,
+            lo: 6.5 * ms,
+            room: 5.0 * ms,
+            j_min: 6.0 * ms,
+            j_fixed: 30.0 * ms,
+            xf_min: 2.0 * ms,
+            xf_max: 8.0 * ms,
+            xf_unvoiced: 10.0 * ms,
+            p_min: sr / 1500.0,
+            p_max: sr / 50.0,
+        };
+        s.set(&StackSettings::default());
+        s
+    }
+
+    pub fn set(&mut self, s: &StackSettings) {
+        let was_on = self.is_active();
+        let spread = self.spread.value * 0.001 * self.sr;
+        for (l, c) in self.layers.iter_mut().zip(s.layers.iter()) {
+            let fin = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+            let level = fin(c.level, 0.0, 1.0);
+            let a = (fin(c.pan, -1.0, 1.0) + 1.0) * (PI / 4.0);
+            // (cos(π/2) is -4e-8 in f32: clamp so hard pans are exactly silent on the other side)
+            l.gl.set_target(level * SQRT_2 * a.cos().max(0.0));
+            l.gr.set_target(level * SQRT_2 * a.sin().max(0.0));
+            l.semi_tgt = fin(c.semi, -12.0, 12.0);
+            if level > 0.0 && !l.on {
+                // (re)start the layer: take the interval at once, tap in the middle of its range
+                l.on = true;
+                l.semi = l.semi_tgt;
+                l.ratio = (l.semi / 12.0).exp2();
+                l.d = self.lo + l.offset * spread + 0.5 * self.j_fixed;
+                l.fade = 0.0;
+            }
+        }
+        if !was_on && self.is_active() {
+            self.filt.reset();
+        }
+        self.filt.set(s.hpf_hz.clamp(20.0, 2000.0), s.lpf_hz.clamp(1000.0, 20000.0));
+        if !self.is_active() {
+            self.filt.snap();
+        }
+        self.spread.set_target(if s.spread_ms.is_finite() { s.spread_ms.clamp(0.0, 40.0) } else { 0.0 });
+    }
+
+    /// Random pitch drift of each layer in cents (default 5; 0 = exact intervals).
+    pub fn set_drift_cents(&mut self, cents: f32) {
+        self.drift_cents = cents.clamp(0.0, 20.0);
+    }
+
+    /// False when every layer is at level 0 and faded out (process() then returns silence at
+    /// almost no cost).
+    pub fn is_active(&self) -> bool {
+        self.layers.iter().any(|l| l.on)
+    }
+
+    /// Forgets the audio in the delay line (constant time, nothing is cleared).
+    pub fn reset(&mut self) {
+        self.valid = 0;
+        self.filt.reset();
+        let spread = self.spread.value * 0.001 * self.sr;
+        for l in self.layers.iter_mut() {
+            l.fade = 0.0;
+            l.d = self.lo + l.offset * spread + 0.5 * self.j_fixed;
+        }
+    }
+
+    /// One mono sample in; the stereo layer signal out (no dry). `period` is the current pitch
+    /// period of the input in samples, if known: splices then jump by whole periods (clean on
+    /// sung notes); without it they use a fixed ~30 ms window. `voiced` = false (consonants,
+    /// breaths) ducks the layers smoothly, but not to zero.
+    #[inline]
+    pub fn process(&mut self, x: f32, period: Option<f32>, voiced: bool) -> (f32, f32) {
+        self.line.write(x);
+        self.valid = self.valid.saturating_add(1);
+        if !(self.layers[0].on || self.layers[1].on) {
+            return (0.0, 0.0);
+        }
+        if self.tick == 0 {
+            let (dc, k) = (self.drift_cents, self.semi_k);
+            for l in self.layers.iter_mut().filter(|l| l.on) {
+                l.semi = l.semi_tgt + (l.semi - l.semi_tgt) * k;
+                if (l.semi - l.semi_tgt).abs() < 1e-4 {
+                    l.semi = l.semi_tgt;
+                }
+                let c = l.semi * 100.0 + l.drift.next() * dc;
+                l.ratio = (c * (1.0 / 1200.0)).exp2();
+            }
+        }
+        self.tick = (self.tick + 1) % Self::CTL;
+        let (j, xf) = match period {
+            Some(p) if p.is_finite() && p >= self.p_min && p <= self.p_max => {
+                ((self.j_min / p).ceil().max(1.0) * p, (2.0 * p).clamp(self.xf_min, self.xf_max))
+            }
+            _ => (self.j_fixed, self.xf_unvoiced),
+        };
+        let goal = if voiced { 1.0 } else { Self::UNVOICED_GAIN };
+        self.duck += (goal - self.duck) * if goal > self.duck { self.duck_up } else { self.duck_down };
+        let spread = self.spread.next() * 0.001 * self.sr;
+        let (line, valid, lo, room) = (&self.line, self.valid, self.lo, self.room);
+        let (mut l, mut r) = (0.0, 0.0);
+        for layer in self.layers.iter_mut() {
+            if !layer.on {
+                continue;
+            }
+            let gl = layer.gl.next();
+            let gr = layer.gr.next();
+            let y = layer.shift(line, valid, lo + layer.offset * spread, j, xf, room);
+            l += y * gl;
+            r += y * gr;
+            if gl == 0.0 && gr == 0.0 && layer.gl.target() == 0.0 && layer.gr.target() == 0.0 {
+                layer.on = false;
+            }
+        }
+        self.filt.tick();
+        let g = self.duck;
+        (self.filt.process(0, l) * g, self.filt.process(1, r) * g)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Ducking envelope shared by delay & reverb
 // ---------------------------------------------------------------------------------------------
 
-/// Turns the dry vocal level into a gain for the wet signals: effects get out of the way while
-/// the vocal is present and bloom in the gaps.
+/// Turns the dry vocal level into a 0..1 "presence" for the wet signals: effects get out of the
+/// way while the vocal is present and bloom in the gaps. The threshold follows the vocal's own
+/// level, so the ducking does not depend on gain staging.
 pub struct Ducker {
-    env: f32,
-    att: f32,
-    rel: f32,
+    ms: f32,
+    ms_c: f32,
+    ref_db: f32,
+    ref_up: f32,
+    ref_down: f32,
     tick: u32,
+    hold: u32,
+    hold_ticks: u32,
+    release: f32,
     presence: f32,
 }
 
 impl Ducker {
+    const TICK: u32 = 16;
+    /// starting guess of the vocal level (vocals normalised to around -18 dBFS RMS)
+    const REF_START_DB: f32 = -18.0;
+
     pub fn new(sr: f32) -> Self {
+        let rate = sr / Self::TICK as f32;
         Self {
-            env: 0.0,
-            att: super::util::tc_coeff(4.0, sr),
-            rel: super::util::tc_coeff(260.0, sr),
+            ms: 0.0,
+            ms_c: tc_coeff(10.0, sr),
+            ref_db: Self::REF_START_DB,
+            ref_up: 1.0 - tc_coeff(250.0, rate),
+            ref_down: 1.0 - tc_coeff(3000.0, rate),
             tick: 0,
+            hold: 0,
+            hold_ticks: (0.08 * rate) as u32,
+            release: 1.0 / (0.15 * rate),
             presence: 0.0,
         }
     }
 
-    /// Feed the dry signal, returns a 0..1 "presence" value (updated every 16 samples,
-    /// the effects smooth it anyway).
+    /// Feed the dry signal, returns the 0..1 presence (updated every 16 samples, the effects
+    /// smooth it anyway).
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let a = x.abs();
-        let c = if a > self.env { self.att } else { self.rel };
-        self.env = a + (self.env - a) * c;
+        let p = x * x;
+        self.ms = sanitize(p + (self.ms - p) * self.ms_c);
         self.tick = self.tick.wrapping_add(1);
-        if self.tick & 15 == 0 {
-            // map -42 dBFS .. -12 dBFS to 0..1 (vocals normalised to around -18 dBFS RMS)
-            let db = super::util::gain_to_db(self.env);
-            self.presence = ((db + 42.0) / 30.0).clamp(0.0, 1.0);
+        if self.tick.is_multiple_of(Self::TICK) {
+            self.update();
         }
         self.presence
     }
 
+    fn update(&mut self) {
+        // RMS over ~10 ms
+        let db = 10.0 * self.ms.max(1e-12).log10();
+        // the vocal's own level: rises quickly to louder singing, follows quieter singing slowly
+        // and ignores the gaps (anything 25 dB or more below it)
+        if db > self.ref_db {
+            self.ref_db += (db - self.ref_db) * self.ref_up;
+        } else if db > self.ref_db - 25.0 {
+            self.ref_db += (db - self.ref_db) * self.ref_down;
+        }
+        self.ref_db = self.ref_db.max(-60.0);
+        // fully present down to 12 dB below that level, gone 30 dB below it
+        let p = ((db - self.ref_db + 30.0) / 18.0).clamp(0.0, 1.0);
+        if p >= self.presence {
+            self.presence = p;
+            self.hold = self.hold_ticks;
+        } else if self.hold > 0 {
+            // 80 ms hold: short gaps between syllables don't open the effects
+            self.hold -= 1;
+        } else {
+            // then let go within 150 ms
+            self.presence = (self.presence - self.release).max(p);
+        }
+    }
+
+    /// Last presence value (0..1).
+    pub fn presence(&self) -> f32 {
+        self.presence
+    }
+
     pub fn reset(&mut self) {
-        self.env = 0.0;
+        self.ms = 0.0;
+        self.ref_db = Self::REF_START_DB;
+        self.hold = 0;
         self.presence = 0.0;
     }
 }
@@ -172,89 +782,224 @@ impl Ducker {
 #[inline]
 pub fn duck_gain(presence: f32, amount: f32) -> f32 {
     // up to -18 dB of ducking at 100 %
-    super::util::db_to_gain(-18.0 * amount.clamp(0.0, 1.0) * presence)
+    db_to_gain(-18.0 * amount.clamp(0.0, 1.0) * presence)
+}
+
+/// Auto-throw state of one effect, driven by the ducker's presence: when the voice stops after
+/// at least 400 ms, the effect gets a throw window (it un-ducks and holds its tail); singing
+/// again ends it early.
+struct Throw {
+    amount: f32,
+    len: u32,
+    voiced: u32,
+    min_voiced: u32,
+    left: u32,
+    env: f32,
+    up: f32,
+    down: f32,
+    down_fast: f32,
+}
+
+impl Throw {
+    fn new(sr: f32) -> Self {
+        Self {
+            amount: 0.0,
+            len: (sr * 0.5) as u32,
+            voiced: 0,
+            min_voiced: (sr * 0.4) as u32,
+            left: 0,
+            env: 0.0,
+            up: 1.0 / (0.02 * sr),
+            down: 1.0 / (0.3 * sr),
+            down_fast: 1.0 / (0.04 * sr),
+        }
+    }
+
+    fn set(&mut self, amount: f32, seconds: f32, sr: f32) {
+        self.amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+        self.len = (seconds.clamp(0.05, 20.0) * sr) as u32;
+    }
+
+    fn reset(&mut self) {
+        self.voiced = 0;
+        self.left = 0;
+        self.env = 0.0;
+    }
+
+    /// Feed the presence; returns how much of a throw is on (0..1, already scaled by the amount).
+    #[inline]
+    fn next(&mut self, presence: f32) -> f32 {
+        if presence >= 0.5 {
+            self.voiced = self.voiced.saturating_add(1);
+            self.left = 0;
+            self.env = (self.env - self.down_fast).max(0.0);
+        } else {
+            if self.voiced >= self.min_voiced && self.amount > 0.0 {
+                self.left = self.len;
+            }
+            self.voiced = 0;
+            if self.left > 0 {
+                self.left -= 1;
+                self.env = (self.env + self.up).min(1.0);
+            } else if self.env > 0.0 {
+                self.env = (self.env - self.down).max(0.0);
+            }
+        }
+        self.env * self.amount
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Stereo delay
 // ---------------------------------------------------------------------------------------------
 
+/// Delay playback mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DelayMode {
+    /// ordinary echoes
+    #[default]
+    Normal,
+    /// every echo plays the last delay-length segment backwards
+    Reverse,
+}
+
+impl DelayMode {
+    /// 0 = normal, 1 = reverse (anything else = normal).
+    pub fn from_index(i: usize) -> Self {
+        if i == 1 {
+            DelayMode::Reverse
+        } else {
+            DelayMode::Normal
+        }
+    }
+}
+
 pub struct StereoDelay {
     sr: f32,
     l: DelayLine,
     r: DelayLine,
+    /// samples written since the last reset (older content reads as silence)
+    valid: usize,
     time: Smooth,
-    feedback: f32,
+    feedback: Smooth,
     pingpong: bool,
-    hp: [Biquad; 2],
-    lp: [Biquad; 2],
-    cur_filter: (f32, f32),
+    filt: Filters2,
     mix: Smooth,
     duck: f32,
     duck_s: Smooth,
-    /// presence the current duck target was computed for (-1 = recompute)
+    /// presence the current duck gain was computed for (-1 = recompute)
     duck_in: f32,
+    duck_gain: f32,
+    mode: DelayMode,
+    /// 0 = normal .. 1 = reverse (crossfade when switching)
+    rev_mix: Smooth,
+    /// reverse playback: position in / length of the current segment, length of the previous
+    rev_pos: f32,
+    rev_len: f32,
+    rev_prev: f32,
+    rev_x: f32,
+    rev_max: f32,
+    throw: Throw,
 }
 
 impl StereoDelay {
+    /// feedback during a throw (unless the set feedback is higher)
+    const THROW_FEEDBACK: f32 = 0.65;
+
     pub fn new(sr: f32) -> Self {
         let max = (sr * 4.2) as usize;
         let mut time = Smooth::new(0.375 * sr);
         time.set_time(60.0, sr);
+        let mut feedback = Smooth::new(0.3);
+        feedback.set_time(30.0, sr);
         let mut mix = Smooth::new(0.0);
         mix.set_time(30.0, sr);
         let mut duck_s = Smooth::new(1.0);
         duck_s.set_time(15.0, sr);
+        let mut rev_mix = Smooth::new(0.0);
+        rev_mix.set_time(12.0, sr);
+        let l = DelayLine::new(max);
+        // a reverse segment of length T reads up to 2T (+ crossfade) back
+        let rev_max = ((l.capacity() as f32 - 8.0) * 0.5 - 0.016 * sr).max(64.0);
         let mut d = Self {
             sr,
-            l: DelayLine::new(max),
             r: DelayLine::new(max),
+            l,
+            valid: 0,
             time,
-            feedback: 0.3,
+            feedback,
             pingpong: true,
-            hp: [Biquad::default(); 2],
-            lp: [Biquad::default(); 2],
-            cur_filter: (0.0, 0.0),
+            filt: Filters2::new(sr, 250.0, Some(6000.0)),
             mix,
             duck: 0.0,
             duck_s,
             duck_in: -1.0,
+            duck_gain: 1.0,
+            mode: DelayMode::Normal,
+            rev_mix,
+            rev_pos: 0.0,
+            rev_len: 0.0,
+            rev_prev: 0.0,
+            rev_x: 0.0,
+            rev_max,
+            throw: Throw::new(sr),
         };
-        d.set_filters(250.0, 6000.0);
+        d.start_reverse();
         d
     }
 
+    /// Forgets the audio in the delay lines (constant time, nothing is cleared).
     pub fn reset(&mut self) {
-        self.l.clear();
-        self.r.clear();
-        self.hp.iter_mut().for_each(|b| b.reset());
-        self.lp.iter_mut().for_each(|b| b.reset());
-    }
-
-    fn set_filters(&mut self, hpf: f32, lpf: f32) {
-        if self.cur_filter == (hpf, lpf) {
-            return;
-        }
-        self.cur_filter = (hpf, lpf);
-        for b in self.hp.iter_mut() {
-            b.set(Coeffs::highpass(self.sr, hpf, 0.707));
-        }
-        for b in self.lp.iter_mut() {
-            b.set(Coeffs::lowpass(self.sr, lpf, 0.707));
-        }
+        self.valid = 0;
+        self.filt.reset();
+        self.filt.snap();
+        self.throw.reset();
+        self.start_reverse();
     }
 
     pub fn set_params(&mut self, time_s: f32, feedback: f32, mix: f32, pingpong: bool, hpf: f32, lpf: f32, duck: f32) {
         let max_s = self.l.capacity() as f32 / self.sr - 0.05;
         self.time.set_target(time_s.clamp(0.005, max_s) * self.sr);
-        self.feedback = feedback.clamp(0.0, 0.95);
+        self.feedback.set_target(feedback.clamp(0.0, 0.95));
         self.mix.set_target(mix.clamp(0.0, 1.0));
         self.pingpong = pingpong;
         if duck != self.duck {
             self.duck = duck;
             self.duck_in = -1.0;
         }
-        self.set_filters(hpf, lpf);
+        self.filt.set(hpf, lpf);
+    }
+
+    /// Normal or reverse echoes (switching crossfades over ~40 ms). Reverse segments are as
+    /// long as the delay time (at most half the line, ~2.7 s).
+    pub fn set_mode(&mut self, mode: DelayMode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == DelayMode::Reverse && self.rev_mix.value <= 0.0 {
+            self.start_reverse();
+        }
+        self.rev_mix.set_target(if mode == DelayMode::Reverse { 1.0 } else { 0.0 });
+    }
+
+    pub fn mode(&self) -> DelayMode {
+        self.mode
+    }
+
+    /// Auto-throw: when a phrase ends, the echoes un-duck and the feedback rises to ~65 % for
+    /// `beats` (0.5..4 quarter notes at `tempo_bpm`), then everything returns. `amount` 0..1
+    /// (0 = off).
+    pub fn set_throw(&mut self, amount: f32, beats: f32, tempo_bpm: f32) {
+        let beats = if beats.is_finite() { beats.clamp(0.5, 4.0) } else { 1.0 };
+        self.throw.set(amount, beats_to_seconds(beats, tempo_bpm), self.sr);
+    }
+
+    fn start_reverse(&mut self) {
+        self.rev_pos = 0.0;
+        self.rev_prev = 0.0;
+        self.rev_len = self.time.value.clamp(64.0, self.rev_max).round();
+        self.rev_x = (0.015 * self.sr).min(0.25 * self.rev_len);
     }
 
     /// False once it is switched off and faded out (then it can be skipped).
@@ -268,26 +1013,70 @@ impl StereoDelay {
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
         let t = self.time.next();
         let mix = self.mix.next();
-        let tl = t;
-        let tr = if self.pingpong { t } else { t * 1.011 };
-        let rl = self.l.read(tl);
-        let rr = self.r.read(tr);
-        let fl = self.lp[0].process(self.hp[0].process(rl));
-        let fr = self.lp[1].process(self.hp[1].process(rr));
-        let fb = self.feedback;
-        if self.pingpong {
-            self.l.write(sanitize((x + fr * fb).tanh()));
-            self.r.write(sanitize((fl * fb).tanh()));
-        } else {
-            self.l.write(sanitize((x + fl * fb).tanh()));
-            self.r.write(sanitize((x + fr * fb).tanh()));
+        let rev = self.rev_mix.next();
+        let (mut rl, mut rr) = (0.0, 0.0);
+        if rev < 1.0 {
+            let tr = if self.pingpong { t } else { t * 1.011 };
+            let g = 1.0 - rev;
+            rl = read_lin(&self.l, t, self.valid) * g;
+            rr = read_lin(&self.r, tr, self.valid) * g;
         }
+        if rev > 0.0 {
+            let (a, b) = self.reverse_read(t);
+            rl += a * rev;
+            rr += b * rev;
+        }
+        self.filt.tick();
+        let fl = self.filt.process(0, rl);
+        let fr = self.filt.process(1, rr);
+        let th = self.throw.next(presence);
+        let fb = self.feedback.next();
+        let fb = fb + (fb.max(Self::THROW_FEEDBACK) - fb) * th;
+        if self.pingpong {
+            self.l.write(soft_limit(x + fr * fb));
+            self.r.write(soft_limit(fl * fb));
+        } else {
+            self.l.write(soft_limit(x + fl * fb));
+            self.r.write(soft_limit(x + fr * fb));
+        }
+        self.valid = self.valid.saturating_add(1);
         if presence != self.duck_in {
             self.duck_in = presence;
-            self.duck_s.set_target(duck_gain(presence, self.duck));
+            self.duck_gain = duck_gain(presence, self.duck);
         }
+        self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * th);
         let g = mix * self.duck_s.next();
         (fl * g, fr * g)
+    }
+
+    /// Reverse playback: each segment plays the input of the previous one backwards (read delay
+    /// 0 .. 2T, so nothing is added to the latency); consecutive segments overlap by a short
+    /// Hann crossfade.
+    #[inline]
+    fn reverse_read(&mut self, t: f32) -> (f32, f32) {
+        let pos = self.rev_pos;
+        let d = 2.0 * pos;
+        let mut a = read_lin(&self.l, d, self.valid);
+        let mut b = read_lin(&self.r, d, self.valid);
+        if pos < self.rev_x {
+            let s = (0.5 * PI * pos / self.rev_x).sin();
+            let g = s * s;
+            a *= g;
+            b *= g;
+            if self.rev_prev > 0.0 {
+                let dp = 2.0 * (self.rev_prev + pos);
+                a += read_lin(&self.l, dp, self.valid) * (1.0 - g);
+                b += read_lin(&self.r, dp, self.valid) * (1.0 - g);
+            }
+        }
+        self.rev_pos += 1.0;
+        if self.rev_pos >= self.rev_len {
+            self.rev_prev = self.rev_len;
+            self.rev_pos = 0.0;
+            self.rev_len = t.clamp(64.0, self.rev_max).round();
+            self.rev_x = (0.015 * self.sr).min(0.25 * self.rev_len);
+        }
+        (a, b)
     }
 }
 
@@ -296,6 +1085,7 @@ impl StereoDelay {
 // ---------------------------------------------------------------------------------------------
 
 const N: usize = 8;
+const DIFF_MS: [f32; 4] = [7.0, 13.0, 23.0, 41.0];
 
 #[inline]
 fn hadamard8(v: &mut [f32; N]) {
@@ -324,92 +1114,217 @@ fn householder8(v: &mut [f32; N]) {
     v.iter_mut().for_each(|x| *x -= sum);
 }
 
+/// Moves `cur` toward `tgt` (one-pole, at most `rate * base` per call, finishing linearly);
+/// returns whether anything still moves.
+#[inline]
+fn glide8(cur: &mut [f32; N], tgt: &[f32; N], base: &[f32; N], k: f32, rate: f32, min: f32) -> bool {
+    let mut moving = false;
+    for i in 0..N {
+        let diff = tgt[i] - cur[i];
+        let lim = rate * base[i];
+        let s = (diff * k).clamp(-lim, lim);
+        let s = if s.abs() < min { diff.clamp(-min, min) } else { s };
+        let v = cur[i] + s;
+        cur[i] = if (tgt[i] - v).abs() < 1e-3 { tgt[i] } else { v };
+        moving |= cur[i] != tgt[i];
+    }
+    moving
+}
+
+/// One-pole low-pass coefficient whose gain is `m` (< 1) at the frequency with cosine `cos_w`.
+#[inline]
+fn damp_coeff(m: f32, cos_w: f32) -> f32 {
+    let m2 = (m * m).min(0.99999);
+    let b = (1.0 - m2 * cos_w) / (1.0 - m2);
+    1.0 / (b + (b * b - 1.0).max(0.0).sqrt())
+}
+
 struct Diffuser {
     lines: Vec<DelayLine>,
-    delays: [usize; N],
+    /// delays at scale 1 (samples)
+    base: [f32; N],
+    /// current delays (fractional while the size glides)
+    cur: [f32; N],
+    /// whole-sample targets
+    tgt: [f32; N],
+    int: [usize; N],
     flip: [bool; N],
+}
+
+impl Diffuser {
+    /// shuffle + polarity flips, then mix
+    #[inline]
+    fn mix(&self, v: &mut [f32; N]) {
+        v.rotate_left(3);
+        for (x, &f) in v.iter_mut().zip(self.flip.iter()) {
+            if f {
+                *x = -*x;
+            }
+        }
+        hadamard8(v);
+    }
 }
 
 pub struct Reverb {
     sr: f32,
+    /// samples written since the last reset (older content reads as silence)
+    valid: usize,
     pre: DelayLine,
     pre_samples: Smooth,
     diff: Vec<Diffuser>,
     fb_lines: Vec<DelayLine>,
+    fb_base: [f32; N],
     fb_len: [f32; N],
-    fb_gain: [f32; N],
+    fb_tgt: [f32; N],
+    /// size change in progress: delays move toward their targets
+    gliding: bool,
+    glide_k: f32,
+    glide_rate: f32,
+    glide_min: f32,
+    gain: [f32; N],
+    gain_t: [f32; N],
+    gain_d: [f32; N],
+    damp: [f32; N],
+    damp_t: [f32; N],
+    damp_d: [f32; N],
     damp_state: [f32; N],
-    damp_c: f32,
+    /// level into the loop (decay-normalised), ramped
+    late: f32,
+    late_t: f32,
+    late_d: f32,
+    late_gain: f32,
+    er_gain: f32,
+    /// gains, damping or the loop level are being ramped
+    ramp: bool,
     lfo: [Lfo; N],
-    hp: [Biquad; 2],
-    cur_hp: f32,
+    hp: Filters2,
     size: f32,
     decay: f32,
-    pending_size: Option<f32>,
-    fade: f32,
+    decay_cur: f32,
+    damp_hz: f32,
+    damp_cur: f32,
+    ctl_k: f32,
+    ctl: u32,
     mix: Smooth,
-    width: f32,
+    width: Smooth,
     duck: f32,
     duck_s: Smooth,
-    /// presence the current duck target was computed for (-1 = recompute)
+    /// presence the current duck gain was computed for (-1 = recompute)
     duck_in: f32,
+    duck_gain: f32,
+    throw: Throw,
+    th: f32,
 }
 
 impl Reverb {
     const MAX_SCALE: f32 = 1.6;
+    /// feedback delays at scale 1, exponentially spaced
+    const FB_MS_MIN: f32 = 32.0;
+    const FB_MS_MAX: f32 = 82.0;
+    /// control-rate period: decay / damping smoothing, loop gains (ramped in between)
+    const CTL: u32 = 32;
+    /// early reflections (the diffused burst) and level into the loop: the reflections lead
+    /// smoothly into the tail, and the steady level for a vocal stays within ~0.5 dB of the
+    /// previous (gap-onset) design at default settings
+    const ER_GAIN: f32 = 0.35;
+    const LATE_GAIN: f32 = 0.38;
+    /// the level into the loop scales with (T_REF / decay)^NORM_EXP so longer decays don't get
+    /// much louder
+    const T_REF: f32 = 1.8;
+    const NORM_EXP: f32 = 0.35;
+    /// the decay time at the damping frequency is this share of the set decay
+    const DAMP_RT: f32 = 0.6;
+    /// a full throw makes the tail this much longer (x (1 + 1.5))
+    const THROW_DECAY: f32 = 1.5;
 
     pub fn new(sr: f32) -> Self {
-        let mut rng = Rng::new(0x5eed_1234);
-        // allocate for the largest size
-        let diff_ms = [7.0f32, 13.0, 23.0, 41.0];
-        let mut diff = Vec::new();
-        for (k, ms) in diff_ms.iter().enumerate() {
-            let max = (ms * 0.001 * sr * Self::MAX_SCALE) as usize + 4;
+        let mut rng = Rng::new(0xC0FF_EE11);
+        let mut diff = Vec::with_capacity(DIFF_MS.len());
+        for (k, ms) in DIFF_MS.iter().enumerate() {
+            let range = ms * 0.001 * sr;
+            let max = (range * Self::MAX_SCALE) as usize + 4;
             let mut flip = [false; N];
-            for (i, f) in flip.iter_mut().enumerate() {
-                *f = (i + k) % 3 == 0;
+            let mut base = [1.0; N];
+            for i in 0..N {
+                flip[i] = (i + k) % 3 == 0;
+                // spread the channels across the range with some jitter
+                base[i] = range * (i as f32 + rng.next_f32()) / N as f32;
             }
             diff.push(Diffuser {
                 lines: (0..N).map(|_| DelayLine::new(max)).collect(),
-                delays: [1; N],
+                base,
+                cur: [1.0; N],
+                tgt: [1.0; N],
+                int: [1; N],
                 flip,
             });
         }
-        let fb_max = (0.21 * sr * Self::MAX_SCALE) as usize + 64;
+        let mut fb_base = [0.0; N];
+        for (i, b) in fb_base.iter_mut().enumerate() {
+            let ms = Self::FB_MS_MIN * (Self::FB_MS_MAX / Self::FB_MS_MIN).powf(i as f32 / (N - 1) as f32);
+            *b = ms * 0.001 * sr;
+        }
+        // longest line + modulation depth
+        let fb_max = ((Self::FB_MS_MAX * Self::MAX_SCALE + 2.0) * 0.001 * sr) as usize + 8;
         let mut mix = Smooth::new(0.0);
         mix.set_time(30.0, sr);
+        let mut width = Smooth::new(1.0);
+        width.set_time(30.0, sr);
         let mut pre_samples = Smooth::new(0.02 * sr);
         pre_samples.set_time(50.0, sr);
         let mut duck_s = Smooth::new(1.0);
         duck_s.set_time(20.0, sr);
+        let mut lrng = Rng::new(0x5eed_1234);
+        let lfo = std::array::from_fn(|i| Lfo::new(0.35 + 0.05 * i as f32, (lrng.next_f32() + i as f32 * 0.1).fract(), sr));
         let mut r = Self {
             sr,
+            valid: 0,
             pre: DelayLine::new((0.25 * sr) as usize + 8),
             pre_samples,
             diff,
             fb_lines: (0..N).map(|_| DelayLine::new(fb_max)).collect(),
-            fb_len: [1.0; N],
-            fb_gain: [0.0; N],
+            fb_base,
+            fb_len: fb_base,
+            fb_tgt: fb_base,
+            gliding: false,
+            glide_k: 1.0 - tc_coeff(60.0, sr),
+            // the longest line moves at most 0.12 samples per sample (about ±2 semitones of
+            // Doppler on the tail while the size changes)
+            glide_rate: 0.12 / (Self::FB_MS_MAX * 0.001 * sr),
+            glide_min: 0.002,
+            gain: [0.0; N],
+            gain_t: [0.0; N],
+            gain_d: [0.0; N],
+            damp: [0.0; N],
+            damp_t: [0.0; N],
+            damp_d: [0.0; N],
             damp_state: [0.0; N],
-            damp_c: 0.0,
-            lfo: [Lfo::new(0.35, 0.0, sr); N],
-            hp: [Biquad::default(); 2],
-            cur_hp: 0.0,
-            size: 0.5,
-            decay: 1.8,
-            pending_size: None,
-            fade: 1.0,
+            late: 0.0,
+            late_t: 0.0,
+            late_d: 0.0,
+            late_gain: Self::LATE_GAIN,
+            er_gain: Self::ER_GAIN,
+            ramp: false,
+            lfo,
+            hp: Filters2::new(sr, 250.0, None),
+            size: -1.0,
+            decay: -1.0,
+            decay_cur: 1.8,
+            damp_hz: 7000f32.log2(),
+            damp_cur: 7000f32.log2(),
+            ctl_k: tc_coeff(60.0, sr / Self::CTL as f32),
+            ctl: 0,
             mix,
-            width: 1.0,
+            width,
             duck: 0.0,
             duck_s,
             duck_in: -1.0,
+            duck_gain: 1.0,
+            throw: Throw::new(sr),
+            th: 0.0,
         };
-        for (i, l) in r.lfo.iter_mut().enumerate() {
-            *l = Lfo::new(0.35 + 0.05 * i as f32, (rng.next_f32() + i as f32 * 0.1).fract(), sr);
-        }
-        r.apply_size(0.5);
         r.set_params(0.5, 1.8, 20.0, 7000.0, 250.0, 0.0, 1.0, 0.0);
+        r.snap();
         r
     }
 
@@ -417,80 +1332,171 @@ impl Reverb {
         0.35 + 1.25 * size.clamp(0.0, 1.0)
     }
 
-    fn apply_size(&mut self, size: f32) {
-        self.size = size;
-        let scale = Self::scale_for(size);
-        let mut rng = Rng::new(0xC0FF_EE11);
-        let diff_ms = [7.0f32, 13.0, 23.0, 41.0];
-        for (k, d) in self.diff.iter_mut().enumerate() {
-            let range = diff_ms[k] * 0.001 * self.sr * scale;
-            for i in 0..N {
-                // spread channels across the range with some jitter
-                let lo = range * i as f32 / N as f32;
-                let hi = range * (i + 1) as f32 / N as f32;
-                d.delays[i] = ((lo + (hi - lo) * rng.next_f32()) as usize).max(1);
-            }
-            for l in d.lines.iter_mut() {
-                l.clear();
-            }
-        }
-        // feedback delays exponentially spaced between ~65 ms and ~130 ms (times scale)
-        for i in 0..N {
-            let ms = 65.0 * 2f32.powf(i as f32 / N as f32) * scale;
-            self.fb_len[i] = ms * 0.001 * self.sr;
-        }
-        for l in self.fb_lines.iter_mut() {
-            l.clear();
-        }
-        self.damp_state = [0.0; N];
-        self.update_gains();
+    fn late_target(&self, decay: f32) -> f32 {
+        self.late_gain * (Self::T_REF / decay.max(0.2)).powf(Self::NORM_EXP)
     }
 
-    fn update_gains(&mut self) {
-        let rt60 = self.decay.max(0.1);
-        for i in 0..N {
-            let t = self.fb_len[i] / self.sr;
-            self.fb_gain[i] = 10f32.powf(-3.0 * t / rt60);
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.pre.clear();
+    /// Jumps to all targets at once (only when there is no tail to disturb).
+    fn snap(&mut self) {
         for d in self.diff.iter_mut() {
-            for l in d.lines.iter_mut() {
-                l.clear();
+            d.cur = d.tgt;
+            for i in 0..N {
+                d.int[i] = d.tgt[i] as usize;
             }
         }
-        for l in self.fb_lines.iter_mut() {
-            l.clear();
+        self.fb_len = self.fb_tgt;
+        self.gliding = false;
+        self.decay_cur = self.decay;
+        self.damp_cur = self.damp_hz;
+        self.th = 0.0;
+        self.compute_targets();
+        self.gain = self.gain_t;
+        self.damp = self.damp_t;
+        self.late = self.late_t;
+        self.gain_d = [0.0; N];
+        self.damp_d = [0.0; N];
+        self.late_d = 0.0;
+        self.ramp = false;
+        self.pre_samples.snap(self.pre_samples.target());
+        self.hp.snap();
+    }
+
+    /// Loop gains and damping for the current line lengths, decay and damping frequency.
+    fn compute_targets(&mut self) {
+        let t = self.decay_cur.max(0.05);
+        let cos_w = (TAU * self.damp_cur.exp2() / self.sr).cos();
+        // gain per pass: -60 dB per decay time; at the damping frequency the extra loss makes
+        // the decay DAMP_RT times as long (the same at any size and decay)
+        let k = -3.0 * LN_10 / (self.sr * t);
+        let kd = k * (1.0 / Self::DAMP_RT - 1.0);
+        for i in 0..N {
+            self.gain_t[i] = (k * self.fb_len[i]).exp();
+            self.damp_t[i] = damp_coeff((kd * self.fb_len[i]).exp(), cos_w);
         }
+    }
+
+    /// Control-rate update: smooths decay (lengthened during a throw) and damping, recomputes the
+    /// loop gains if anything moved and ramps all of them over the next CTL samples.
+    fn control(&mut self) {
+        let goal = self.decay * (1.0 + Self::THROW_DECAY * self.th);
+        let mut t = goal + (self.decay_cur - goal) * self.ctl_k;
+        if (t - goal).abs() < 1e-4 * goal {
+            t = goal;
+        }
+        let mut dmp = self.damp_hz + (self.damp_cur - self.damp_hz) * self.ctl_k;
+        if (dmp - self.damp_hz).abs() < 1e-3 {
+            dmp = self.damp_hz;
+        }
+        let changed = self.gliding || t != self.decay_cur || dmp != self.damp_cur;
+        self.decay_cur = t;
+        self.damp_cur = dmp;
+        if changed {
+            self.compute_targets();
+        }
+        let inv = 1.0 / Self::CTL as f32;
+        // ramp toward the targets; a leftover rounding residue is simply snapped
+        let step = |cur: &mut f32, tgt: f32| -> f32 {
+            if (tgt - *cur).abs() < 1e-7 {
+                *cur = tgt;
+                0.0
+            } else {
+                (tgt - *cur) * inv
+            }
+        };
+        let mut ramp = false;
+        for i in 0..N {
+            self.gain_d[i] = step(&mut self.gain[i], self.gain_t[i]);
+            self.damp_d[i] = step(&mut self.damp[i], self.damp_t[i]);
+            ramp |= self.gain_d[i] != 0.0 || self.damp_d[i] != 0.0;
+        }
+        self.late_d = step(&mut self.late, self.late_t);
+        self.ramp = ramp || self.late_d != 0.0;
+    }
+
+    /// One step of the size glide (only while it runs).
+    fn glide(&mut self) {
+        let (k, rate, min) = (self.glide_k, self.glide_rate, self.glide_min);
+        let mut moving = glide8(&mut self.fb_len, &self.fb_tgt, &self.fb_base, k, rate, min);
+        for d in self.diff.iter_mut() {
+            moving |= glide8(&mut d.cur, &d.tgt, &d.base, k, rate, min);
+        }
+        if !moving {
+            self.gliding = false;
+            for d in self.diff.iter_mut() {
+                for i in 0..N {
+                    d.int[i] = d.tgt[i] as usize;
+                }
+            }
+        }
+    }
+
+    /// Forgets the tail (constant time, nothing is cleared).
+    pub fn reset(&mut self) {
+        self.valid = 0;
         self.damp_state = [0.0; N];
-        self.hp.iter_mut().for_each(|b| b.reset());
+        self.hp.reset();
+        self.throw.reset();
+        self.th = 0.0;
+        // nothing left to glide
+        if self.gliding {
+            self.snap();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn set_params(&mut self, size: f32, decay_s: f32, predelay_ms: f32, damp_hz: f32, hpf_hz: f32, mix: f32, width: f32, duck: f32) {
-        if (size - self.size).abs() > 0.02 && self.pending_size.is_none() {
-            self.pending_size = Some(size);
+        let mut changed = false;
+        let size = size.clamp(0.0, 1.0);
+        if size != self.size {
+            // never clear: the delays glide to the new size and the tail goes on
+            self.size = size;
+            let scale = Self::scale_for(size);
+            for d in self.diff.iter_mut() {
+                for i in 0..N {
+                    d.tgt[i] = (d.base[i] * scale).round().max(1.0);
+                }
+            }
+            for i in 0..N {
+                self.fb_tgt[i] = self.fb_base[i] * scale;
+            }
+            self.gliding = true;
+            changed = true;
         }
-        if (decay_s - self.decay).abs() > 1e-3 {
-            self.decay = decay_s;
-            self.update_gains();
+        let decay = decay_s.clamp(0.1, 30.0);
+        if decay != self.decay {
+            self.decay = decay;
+            self.late_t = self.late_target(decay);
+            changed = true;
         }
         self.pre_samples.set_target(predelay_ms.clamp(0.0, 240.0) * 0.001 * self.sr);
-        self.damp_c = (-2.0 * PI * damp_hz.clamp(500.0, self.sr * 0.45) / self.sr).exp();
-        if (hpf_hz - self.cur_hp).abs() > 0.5 {
-            self.cur_hp = hpf_hz;
-            for b in self.hp.iter_mut() {
-                b.set(Coeffs::highpass(self.sr, hpf_hz, 0.707));
-            }
+        let dmp = damp_hz.clamp(500.0, self.sr * 0.45).log2();
+        if dmp != self.damp_hz {
+            self.damp_hz = dmp;
+            changed = true;
         }
+        self.hp.set(hpf_hz, 20000.0);
         self.mix.set_target(mix.clamp(0.0, 1.0));
-        self.width = width.clamp(0.0, 1.0);
+        self.width.set_target(width.clamp(0.0, 1.0));
         if duck != self.duck {
             self.duck = duck;
             self.duck_in = -1.0;
         }
+        if self.valid == 0 {
+            // nothing in the lines yet (start-up, idle): no need to glide
+            if changed {
+                self.snap();
+            } else {
+                self.pre_samples.snap(self.pre_samples.target());
+                self.hp.snap();
+            }
+        }
+    }
+
+    /// Auto-throw: when a phrase ends, the reverb un-ducks and its tail gets up to 2.5x longer
+    /// for `beats` (0.5..4 quarter notes at `tempo_bpm`). `amount` 0..1 (0 = off).
+    pub fn set_throw(&mut self, amount: f32, beats: f32, tempo_bpm: f32) {
+        let beats = if beats.is_finite() { beats.clamp(0.5, 4.0) } else { 1.0 };
+        self.throw.set(amount, beats_to_seconds(beats, tempo_bpm), self.sr);
     }
 
     /// False once it is switched off and faded out (then it can be skipped).
@@ -502,76 +1508,90 @@ impl Reverb {
     /// Returns the wet signal only.
     #[inline]
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
-        // size changes: fade the tail out, rebuild, fade back in
-        if let Some(s) = self.pending_size {
-            self.fade -= 1.0 / (0.03 * self.sr);
-            if self.fade <= 0.0 {
-                self.fade = 0.0;
-                self.apply_size(s);
-                self.pending_size = None;
-            }
-        } else if self.fade < 1.0 {
-            self.fade = (self.fade + 1.0 / (0.03 * self.sr)).min(1.0);
+        self.th = self.throw.next(presence);
+        if self.ctl == 0 {
+            self.control();
         }
+        self.ctl = (self.ctl + 1) % Self::CTL;
+        if self.gliding {
+            self.glide();
+        }
+        // lines written before they are read see one more valid sample
+        let valid = self.valid;
+        let fresh = valid + 1;
 
-        let pre = self.pre_samples.next();
         self.pre.write(x);
-        let p = self.pre.read(pre);
+        let p = read_lin(&self.pre, self.pre_samples.next(), fresh);
 
         let mut v = [0.0f32; N];
         for (i, s) in v.iter_mut().enumerate() {
             *s = if i % 2 == 0 { p } else { -p };
         }
-        // diffusion stages
-        for d in self.diff.iter_mut() {
-            for i in 0..N {
-                d.lines[i].write(v[i]);
-                v[i] = d.lines[i].read_int(d.delays[i]);
-            }
-            // shuffle + polarity flips, then mix
-            v.rotate_left(3);
-            for i in 0..N {
-                if d.flip[i] {
-                    v[i] = -v[i];
+        // diffusion stages (fractional taps only while the size glides)
+        if self.gliding {
+            for d in self.diff.iter_mut() {
+                for i in 0..N {
+                    d.lines[i].write(v[i]);
+                    v[i] = read_lin(&d.lines[i], d.cur[i], fresh);
                 }
+                d.mix(&mut v);
             }
-            hadamard8(&mut v);
+        } else {
+            for d in self.diff.iter_mut() {
+                for i in 0..N {
+                    d.lines[i].write(v[i]);
+                    v[i] = tap(&d.lines[i], d.int[i], fresh);
+                }
+                d.mix(&mut v);
+            }
         }
+        // early reflections: the diffused burst itself, so the reverb answers right away instead
+        // of only after the shortest loop delay. One output of the last Hadamard mix per side
+        // carries all eight delayed channels (a sum of the even/odd outputs would only see two)
+        let (er_l, er_r) = (v[0], v[1]);
 
         // feedback loop
         let mut fb = [0.0f32; N];
+        let depth = 0.0006 * self.sr; // +-0.6 ms
         for i in 0..N {
-            let m = self.lfo[i].next() * 0.0006 * self.sr; // +-0.6 ms
-            fb[i] = self.fb_lines[i].read_cubic(self.fb_len[i] + m);
+            let m = self.lfo[i].next() * depth;
+            fb[i] = read_cub(&self.fb_lines[i], self.fb_len[i] + m, valid);
         }
         let out = fb;
         householder8(&mut fb);
-        for i in 0..N {
-            let y = fb[i] * self.fb_gain[i];
-            self.damp_state[i] = y + (self.damp_state[i] - y) * self.damp_c;
-            self.fb_lines[i].write(sanitize(v[i] * 0.5 + self.damp_state[i]));
-        }
-
-        let mut l = 0.0;
-        let mut r = 0.0;
-        for i in 0..N {
-            if i % 2 == 0 {
-                l += out[i];
-            } else {
-                r += out[i];
+        if self.ramp {
+            self.late += self.late_d;
+            for i in 0..N {
+                self.gain[i] += self.gain_d[i];
+                self.damp[i] += self.damp_d[i];
             }
         }
-        l *= 0.5;
-        r *= 0.5;
-        l = self.hp[0].process(l);
-        r = self.hp[1].process(r);
+        let late = self.late;
+        for i in 0..N {
+            let y = fb[i] * self.gain[i];
+            self.damp_state[i] = y + (self.damp_state[i] - y) * self.damp[i];
+            self.fb_lines[i].write(sanitize(v[i] * late + self.damp_state[i]));
+        }
+        self.valid = self.valid.saturating_add(1);
+
+        let (mut l, mut r) = (0.0, 0.0);
+        for i in (0..N).step_by(2) {
+            l += out[i];
+            r += out[i + 1];
+        }
+        l = 0.5 * l + self.er_gain * er_l;
+        r = 0.5 * r + self.er_gain * er_r;
+        self.hp.tick();
+        l = self.hp.process(0, l);
+        r = self.hp.process(1, r);
         let m = 0.5 * (l + r);
-        let s = 0.5 * (l - r) * self.width;
+        let s = 0.5 * (l - r) * self.width.next();
         if presence != self.duck_in {
             self.duck_in = presence;
-            self.duck_s.set_target(duck_gain(presence, self.duck));
+            self.duck_gain = duck_gain(presence, self.duck);
         }
-        let g = self.mix.next() * self.duck_s.next() * self.fade;
+        self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * self.th);
+        let g = self.mix.next() * self.duck_s.next();
         ((m + s) * g, (m - s) * g)
     }
 }
@@ -657,4 +1677,575 @@ mod tests {
         }
         assert!(diff > 100.0, "no stereo difference: {diff}");
     }
+
+    use crate::dsp::pitch::tests::{measure, voice_like};
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    fn cents(f: f32, reference: f32) -> f32 {
+        1200.0 * (f / reference).log2()
+    }
+
+    /// `count` x (`on` seconds of a voice-like 200 Hz tone at `gain`, then `off` seconds of silence)
+    fn phrases(sr: f32, gain: f32, on: f32, off: f32, count: usize) -> Vec<f32> {
+        let tone = voice_like(sr, 200.0, (on * sr) as usize);
+        let mut x = Vec::new();
+        for _ in 0..count {
+            x.extend(tone.iter().map(|v| v * gain));
+            x.extend(std::iter::repeat_n(0.0, (off * sr) as usize));
+        }
+        x
+    }
+
+    /// white noise -> 1-pole low-pass 2.5 kHz -> 1-pole high-pass 150 Hz (a vocal-like spectrum)
+    fn vocal_noise(n: usize, sr: f32) -> Vec<f32> {
+        let mut rng = Rng::new(11);
+        let (cl, ch) = ((-TAU * 2500.0 / sr).exp(), (-TAU * 150.0 / sr).exp());
+        let (mut lp, mut lp2) = (0.0f32, 0.0f32);
+        (0..n)
+            .map(|_| {
+                let w = rng.next_f32() - 0.5;
+                lp = w + (lp - w) * cl;
+                lp2 = lp + (lp2 - lp) * ch;
+                3.0 * (lp - lp2)
+            })
+            .collect()
+    }
+
+    /// Share of the energy at the harmonics of `f0` (`x` must span whole periods of `f0`).
+    fn harmonic_share(x: &[f32], sr: f32, f0: f32) -> f32 {
+        let total: f64 = x.iter().map(|v| (*v as f64).powi(2)).sum();
+        let mut harm = 0.0f64;
+        let mut h = 1.0f64;
+        while f0 as f64 * h < sr as f64 * 0.5 - 1.0 {
+            let w = std::f64::consts::TAU * f0 as f64 * h / sr as f64;
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, &v) in x.iter().enumerate() {
+                let (s, c) = (w * i as f64).sin_cos();
+                re += v as f64 * c;
+                im += v as f64 * s;
+            }
+            harm += 2.0 * (re * re + im * im) / x.len() as f64;
+            h += 1.0;
+        }
+        (harm / total) as f32
+    }
+
+    // --------------------------------------------------------------------------- doubler
+
+    #[test]
+    fn doubler_voices_are_statically_detuned() {
+        // one voice sharp and one flat by about the detune, not a wobble around the original
+        let sr = 48000.0;
+        let mut d = Doubler::new(sr);
+        d.set_params(1.0, 1.0, 16.0, 10.0);
+        let x = voice_like(sr, 220.0, 96000);
+        let (mut v1, mut v2) = (Vec::new(), Vec::new());
+        for (i, &s) in x.iter().enumerate() {
+            let (l, r) = d.process(s);
+            if i > 9600 {
+                // width 1: the left side carries only voice 1, the right side only voice 2
+                v1.push(l - s);
+                v2.push(r - s);
+            }
+        }
+        let (up, down) = (cents(measure(sr, &v1), 220.0), cents(measure(sr, &v2), 220.0));
+        assert!(up > 5.0 && up < 16.0, "voice 1 at {up} cents");
+        assert!(down < -5.0 && down > -16.0, "voice 2 at {down} cents");
+    }
+
+    #[test]
+    fn doubler_parameter_jumps_do_not_click() {
+        let sr = 48000.0;
+        let mut d = Doubler::new(sr);
+        d.set_params(1.0, 1.0, 16.0, 0.0);
+        let mut out = Vec::new();
+        for i in 0..48000 {
+            if i == 24000 {
+                // detune, width and delay jump at once
+                d.set_params(1.0, 0.0, 30.0, 30.0);
+            }
+            let (l, _) = d.process(0.3 * (TAU * 330.0 * i as f32 / sr).sin());
+            if i > 12000 {
+                out.push(l);
+            }
+        }
+        // the dry sine plus its doubles never steps much faster than the dry sine alone
+        let dry = 0.3 * TAU * 330.0 / sr;
+        let m = max_step(&out);
+        assert!(m < 2.2 * dry, "step {m}, dry sine steps up to {dry}");
+    }
+
+    // --------------------------------------------------------------------------- ducker
+
+    #[test]
+    fn ducker_follows_the_vocal_level_not_absolute_dbfs() {
+        let sr = 48000.0;
+        // vocals around -40 and -12 dBFS RMS both duck fully while singing ...
+        for gain in [0.06f32, 1.5] {
+            let x = phrases(sr, gain, 1.5, 0.6, 4);
+            let mut d = Ducker::new(sr);
+            let p: Vec<f32> = x.iter().map(|&v| d.process(v)).collect();
+            let start = (3.0 * 2.1 * sr) as usize;
+            let end = start + (1.5 * sr) as usize;
+            let on = &p[start + 4800..end];
+            let mean = on.iter().sum::<f32>() / on.len() as f32;
+            assert!(mean > 0.95, "gain {gain}: presence while singing {mean}");
+            // ... hold over short gaps and let go within 300 ms after a phrase (was ~0.9 s)
+            assert!(p[end + (0.05 * sr) as usize] > 0.9, "gain {gain}: no hold");
+            assert!(p[end + (0.3 * sr) as usize] == 0.0, "gain {gain}: still ducked 300 ms after the phrase");
+        }
+    }
+
+    // --------------------------------------------------------------------------- delay
+
+    #[test]
+    fn delay_first_echo_is_clean_at_hot_levels() {
+        let sr = 48000.0;
+        let mut d = StereoDelay::new(sr);
+        d.set_params(0.1, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        for _ in 0..48000 {
+            d.process(0.0, 0.0);
+        }
+        // a full-scale sine keeps its level in the echo (tanh(1) squashed it to 0.76)
+        let mut peak = 0.0f32;
+        for i in 0..24000 {
+            let (l, _) = d.process((TAU * 220.0 * i as f32 / sr).sin(), 0.0);
+            if i > 9600 {
+                peak = peak.max(l.abs());
+            }
+        }
+        assert!(peak > 0.9, "echo peak {peak}");
+    }
+
+    #[test]
+    fn delay_feedback_jump_does_not_click() {
+        let sr = 48000.0;
+        let mut d = StereoDelay::new(sr);
+        d.set_params(0.1, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        let mut out = Vec::new();
+        for i in 0..96000 {
+            // at a peak of the echo, so an instant jump would step by ~0.9 x its level
+            if i == 48054 {
+                d.set_params(0.1, 0.9, 1.0, false, 20.0, 20000.0, 0.0);
+            }
+            let (l, _) = d.process(0.05 * (TAU * 220.0 * i as f32 / sr).sin(), 0.0);
+            if i > 24000 {
+                out.push(l);
+            }
+        }
+        let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let rel = max_step(&out) / peak;
+        assert!(rel < 1.5 * TAU * 220.0 / sr, "relative step {rel}");
+    }
+
+    #[test]
+    fn filter_corners_glide() {
+        let sr = 48000.0;
+        let mut f = Filters2::new(sr, 100.0, Some(8000.0));
+        f.set(2000.0, 2000.0);
+        let (mut hp, mut lp) = (f.hp_cur, f.lp_cur);
+        for _ in 0..(0.3 * sr) as usize {
+            f.tick();
+            assert!((f.hp_cur - hp).abs() < 0.1 && (f.lp_cur - lp).abs() < 0.1, "corner jumped");
+            hp = f.hp_cur;
+            lp = f.lp_cur;
+        }
+        assert!(f.hp_cur == f.hp_tgt && f.lp_cur == f.lp_tgt && !f.moving);
+    }
+
+    #[test]
+    fn reverse_delay_plays_segments_backwards() {
+        let sr = 48000.0;
+        let mut d = StereoDelay::new(sr);
+        d.set_params(0.25, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        d.set_mode(DelayMode::Reverse);
+        for _ in 0..48000 {
+            d.process(0.0, 0.0);
+        }
+        // a strong and (200 samples later) a weak click in the middle of the next segment ...
+        let seg = d.rev_len as usize;
+        let at = seg - d.rev_pos as usize + seg / 2;
+        let mut out = Vec::new();
+        for i in 0..4 * seg {
+            let x = if i == at { 1.0 } else if i == at + 200 { 0.5 } else { 0.0 };
+            out.push(d.process(x, 0.0).0);
+        }
+        // ... come back in the segment after it, weak one first, and only there
+        let peak = out.iter().enumerate().fold((0, 0.0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m });
+        // (the 20 kHz low-pass alone takes a one-sample click down to ~0.69)
+        assert!(peak.1 > 0.5, "peak {}", peak.1);
+        // segment k + 1 at position p reads 2p back: the click at seg/2 comes back at seg - seg/2 - 1
+        let want = at + seg - 1;
+        assert!(peak.0.abs_diff(want) <= 2, "strong click came back at {} instead of {want}", peak.0);
+        let weak = out[peak.0 - 200].abs();
+        assert!(weak > 0.4 * peak.1 && weak < 0.6 * peak.1, "weak click {weak}");
+        assert!(out[peak.0 + 200].abs() < 0.05 * peak.1, "click order not reversed");
+        let rest: f32 = out.iter().enumerate().filter(|(i, _)| i.abs_diff(peak.0) > 260).map(|(_, v)| v * v).sum();
+        assert!(rest < 0.02, "echo outside the reversed segment ({rest})");
+    }
+
+    #[test]
+    fn reverse_delay_has_no_clicks() {
+        let sr = 48000.0;
+        let mut d = StereoDelay::new(sr);
+        d.set_params(0.2, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        d.set_mode(DelayMode::Reverse);
+        let mut out = Vec::new();
+        for i in 0..3 * 48000 {
+            let (l, _) = d.process(0.5 * (TAU * 440.0 * i as f32 / sr).sin(), 0.0);
+            if i > 48000 {
+                out.push(l);
+            }
+        }
+        // the segment boundaries are crossfaded: nothing steps faster than the sine itself
+        let m = max_step(&out);
+        assert!(m < 1.5 * 0.5 * TAU * 440.0 / sr, "step {m}");
+        // feedback, filters and ping-pong keep working in reverse
+        d.set_params(0.2, 0.7, 1.0, true, 200.0, 6000.0, 0.0);
+        let mut e = 0.0f32;
+        for i in 0..3 * 48000 {
+            let (l, r) = d.process(if i < 24000 { 0.5 * (TAU * 440.0 * i as f32 / sr).sin() } else { 0.0 }, 0.0);
+            assert!(l.is_finite() && r.is_finite() && l.abs() < 4.0 && r.abs() < 4.0);
+            if i > 48000 {
+                e += r * r;
+            }
+        }
+        assert!(e > 1.0, "no reversed repeats on the right ({e})");
+    }
+
+    #[test]
+    fn delay_auto_throw_blooms_after_a_phrase_only() {
+        let sr = 48000.0;
+        let x = phrases(sr, 1.0, 1.2, 2.5, 1);
+        let run = |amount: f32| -> Vec<(f32, f32)> {
+            let mut duck = Ducker::new(sr);
+            let mut d = StereoDelay::new(sr);
+            d.set_params(0.25, 0.3, 1.0, true, 100.0, 10000.0, 0.8);
+            d.set_throw(amount, 2.0, 120.0);
+            x.iter().map(|&v| d.process(v, duck.process(v))).collect()
+        };
+        let (off, on) = (run(0.0), run(1.0));
+        let end = (1.2 * sr) as usize;
+        assert!(off[..end] == on[..end], "the throw changed the sound while singing");
+        let e = |v: &[(f32, f32)], from: f32, to: f32| -> f32 { v[(from * sr) as usize..(to * sr) as usize].iter().map(|(l, r)| l * l + r * r).sum() };
+        let (a, b) = (e(&off, 1.2, 3.7), e(&on, 1.2, 3.7));
+        assert!(b > 1.3 * a, "throw {b} vs {a}");
+        let (a, b) = (e(&off, 2.2, 3.7), e(&on, 2.2, 3.7));
+        assert!(b > 10.0 * a, "late tail: throw {b} vs {a}");
+    }
+
+    #[test]
+    fn idle_reset_is_instant_and_forgets_everything() {
+        let sr = 48000.0;
+        let mut d = StereoDelay::new(sr);
+        d.set_params(0.3, 0.6, 1.0, true, 100.0, 8000.0, 0.0);
+        let mut r = Reverb::new(sr);
+        r.set_params(0.7, 4.0, 0.0, 8000.0, 100.0, 1.0, 1.0, 0.0);
+        let mut dbl = Doubler::new(sr);
+        dbl.set_params(1.0, 1.0, 20.0, 8.0);
+        let mut st = Stacker::new(sr);
+        let mut s = StackSettings::default();
+        s.layers[0].level = 1.0;
+        st.set(&s);
+        let mut rng = Rng::new(5);
+        for _ in 0..48000 {
+            let x = rng.next_f32() - 0.5;
+            d.process(x, 0.0);
+            r.process(x, 0.0);
+            dbl.process(x);
+            st.process(x, None, true);
+        }
+        d.reset();
+        r.reset();
+        dbl.reset();
+        st.reset();
+        // nothing was cleared (that took MiBs of writes in one go) ...
+        assert!(d.l.read_int(100) != 0.0);
+        // ... and none of the old audio is ever heard again
+        for _ in 0..(5.6 * sr) as usize {
+            let outs = [d.process(0.0, 0.0), r.process(0.0, 0.0), dbl.process(0.0), st.process(0.0, None, true)];
+            assert!(outs.iter().all(|&(a, b)| a == 0.0 && b == 0.0), "{outs:?}");
+        }
+    }
+
+    // --------------------------------------------------------------------------- reverb
+
+    #[test]
+    fn reverb_size_changes_keep_the_tail() {
+        let sr = 48000.0;
+        // 0 = size kept, 1 = dragged 0.4 -> 0.9 over 0.5 s, 2 = jump to 0.9
+        let tail = |mode: u32| -> f32 {
+            let mut r = Reverb::new(sr);
+            r.set_params(0.4, 2.5, 0.0, 9000.0, 100.0, 1.0, 1.0, 0.0);
+            let mut rng = Rng::new(3);
+            for _ in 0..48000 {
+                r.process(rng.next_f32() - 0.5, 0.0);
+            }
+            let mut e = 0.0f32;
+            for i in 0..24000 {
+                if i % 64 == 0 {
+                    let s = match mode {
+                        0 => 0.4,
+                        1 => 0.4 + 0.5 * i as f32 / 24000.0,
+                        _ => 0.9,
+                    };
+                    r.set_params(s, 2.5, 0.0, 9000.0, 100.0, 1.0, 1.0, 0.0);
+                }
+                let (l, rr) = r.process(0.0, 0.0);
+                assert!(l.is_finite() && rr.is_finite());
+                if i >= 2400 {
+                    e += l * l + rr * rr;
+                }
+            }
+            e
+        };
+        let (kept, dragged, jumped) = (tail(0), tail(1), tail(2));
+        assert!(dragged > 0.4 * kept && jumped > 0.4 * kept, "kept {kept} dragged {dragged} jumped {jumped}");
+    }
+
+    #[test]
+    fn reverb_answers_without_a_gap() {
+        // the old design stayed silent for 65 ms x size after the pre-delay
+        let sr = 48000.0;
+        let mut r = Reverb::new(sr);
+        r.set_params(0.5, 1.8, 0.0, 7000.0, 100.0, 1.0, 1.0, 0.0);
+        let mut bins = [0.0f32; 12];
+        for i in 0..12 * 480 {
+            let (l, rr) = r.process(if i == 0 { 1.0 } else { 0.0 }, 0.0);
+            bins[i / 480] += l * l + rr * rr;
+        }
+        let peak = bins.iter().fold(0.0f32, |m, &b| m.max(b));
+        // it starts within 10 ms and from 20 ms on every 10 ms is within 10 dB of the loudest
+        assert!(bins[1] > 0.01 * peak && bins[2..].iter().all(|&b| b > 0.1 * peak), "{bins:?}");
+    }
+
+    #[test]
+    fn reverb_level_barely_depends_on_decay() {
+        let sr = 48000.0;
+        let x = vocal_noise(sr as usize * 6, sr);
+        let level = |decay: f32| -> f32 {
+            let mut r = Reverb::new(sr);
+            r.set_params(0.5, decay, 0.0, 7000.0, 250.0, 1.0, 1.0, 0.0);
+            let mut e = 0.0f32;
+            for (i, &v) in x.iter().enumerate() {
+                let (l, rr) = r.process(v, 0.0);
+                if i >= x.len() / 2 {
+                    e += l * l + rr * rr;
+                }
+            }
+            e
+        };
+        let l = [level(0.6), level(1.8), level(6.0)];
+        let (mx, mn) = (l.iter().fold(0.0f32, |a, &b| a.max(b)), l.iter().fold(f32::MAX, |a, &b| a.min(b)));
+        assert!(mx < 2.0 * mn, "levels {l:?}");
+    }
+
+    #[test]
+    fn reverb_damping_is_the_same_in_small_and_large_rooms() {
+        // high-frequency share of the tail after 0.8 s: with per-pass damping the small room
+        // (more passes per second) went much darker than the large one
+        let sr = 48000.0;
+        let hf_share = |size: f32| -> f32 {
+            let mut r = Reverb::new(sr);
+            r.set_params(size, 2.5, 0.0, 6000.0, 100.0, 1.0, 1.0, 0.0);
+            let (mut e, mut ed, mut prev) = (0.0f32, 0.0f32, 0.0f32);
+            for i in 0..sr as usize {
+                let (l, _) = r.process(if i == 0 { 1.0 } else { 0.0 }, 0.0);
+                if i > (0.8 * sr) as usize {
+                    e += l * l;
+                    ed += (l - prev) * (l - prev);
+                }
+                prev = l;
+            }
+            ed / e
+        };
+        let (small, large) = (hf_share(0.1), hf_share(0.9));
+        assert!(small > 0.5 * large && small < 2.0 * large, "small {small} large {large}");
+    }
+
+    #[test]
+    fn reverb_parameters_are_smoothed() {
+        let sr = 48000.0;
+        let mut r = Reverb::new(sr);
+        r.set_params(0.5, 1.0, 0.0, 6000.0, 100.0, 1.0, 0.0, 0.0);
+        for _ in 0..4800 {
+            r.process(0.0, 0.0);
+        }
+        let (g0, d0) = (r.gain, r.damp);
+        r.set_params(0.5, 8.0, 0.0, 16000.0, 100.0, 1.0, 1.0, 0.0);
+        let mut prev = (r.gain, r.damp, r.width.value);
+        for _ in 0..4800 {
+            r.process(0.0, 0.0);
+            for i in 0..N {
+                assert!((r.gain[i] - prev.0[i]).abs() < 0.002 && (r.damp[i] - prev.1[i]).abs() < 0.01, "loop gains jumped");
+            }
+            assert!((r.width.value - prev.2).abs() < 0.01, "width jumped");
+            prev = (r.gain, r.damp, r.width.value);
+        }
+        assert!(r.width.value > 0.95 && r.gain[0] > g0[0] + 0.05 && r.damp[0] < d0[0]);
+    }
+
+    #[test]
+    fn reverb_auto_throw_holds_the_tail() {
+        let sr = 48000.0;
+        let x = phrases(sr, 1.0, 1.0, 3.0, 1);
+        let run = |amount: f32| -> Vec<(f32, f32)> {
+            let mut duck = Ducker::new(sr);
+            let mut r = Reverb::new(sr);
+            r.set_params(0.5, 1.5, 0.0, 8000.0, 100.0, 1.0, 1.0, 0.5);
+            r.set_throw(amount, 4.0, 120.0);
+            x.iter().map(|&v| r.process(v, duck.process(v))).collect()
+        };
+        let (off, on) = (run(0.0), run(1.0));
+        let end = sr as usize;
+        assert!(off[..end] == on[..end], "the throw changed the sound while singing");
+        let e = |v: &[(f32, f32)]| -> f32 { v[end + 48000..end + 120000].iter().map(|(l, r)| l * l + r * r).sum() };
+        assert!(e(&on) > 4.0 * e(&off), "tail {} vs {}", e(&on), e(&off));
+    }
+
+    // --------------------------------------------------------------------------- stacker
+
+    fn stack(sr: f32, x: &[f32], period: Option<f32>, voiced: bool, drift: f32, set: impl Fn(&mut StackSettings)) -> Vec<(f32, f32)> {
+        let mut s = Stacker::new(sr);
+        s.set_drift_cents(drift);
+        let mut st = StackSettings::default();
+        set(&mut st);
+        s.set(&st);
+        x.iter().map(|&v| s.process(v, period, voiced)).collect()
+    }
+
+    #[test]
+    fn stacker_shifts_by_the_interval() {
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0, 48000);
+        for (semi, want) in [(12.0f32, 440.0f32), (7.0, 220.0 * 2f32.powf(7.0 / 12.0)), (-12.0, 110.0)] {
+            let y = stack(sr, &x, Some(sr / 220.0), true, 5.0, |s| {
+                s.layers[0] = StackLayer { semi, level: 1.0, pan: 0.0 };
+                s.hpf_hz = 80.0;
+            });
+            let left: Vec<f32> = y[4800..].iter().map(|v| v.0).collect();
+            let c = cents(measure(sr, &left), want);
+            assert!(c.abs() < 10.0, "{semi} semitones: {c} cents off");
+        }
+    }
+
+    #[test]
+    fn stacker_splices_cleanly_on_the_period() {
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0, 72000);
+        let share = |period: Option<f32>| -> f32 {
+            let y = stack(sr, &x, period, true, 0.0, |s| {
+                s.layers[0] = StackLayer { semi: 12.0, level: 1.0, pan: 0.0 };
+                s.hpf_hz = 80.0;
+                s.lpf_hz = 20000.0;
+            });
+            // 24000 samples = 220 whole periods of 440 Hz
+            let left: Vec<f32> = y[48000..72000].iter().map(|v| v.0).collect();
+            harmonic_share(&left, sr, 440.0)
+        };
+        let (with, without) = (share(Some(sr / 220.0)), share(None));
+        assert!(with > 0.98, "harmonic share {with} with the period");
+        assert!(with > without, "with the period {with}, without {without}");
+    }
+
+    #[test]
+    fn stacker_pans_and_levels() {
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0, 24000);
+        let energy = |l1: (f32, f32), l2: (f32, f32)| -> (f32, f32) {
+            let y = stack(sr, &x, Some(sr / 220.0), true, 5.0, |s| {
+                s.layers[0] = StackLayer { semi: 7.0, level: l1.0, pan: l1.1 };
+                s.layers[1] = StackLayer { semi: -5.0, level: l2.0, pan: l2.1 };
+            });
+            y[4800..].iter().fold((0.0, 0.0), |(a, b), (l, r)| (a + l * l, b + r * r))
+        };
+        let (l, r) = energy((1.0, -1.0), (0.0, 0.0));
+        assert!(l > 1.0 && r == 0.0, "hard left: {l} {r}");
+        let (l, r) = energy((0.0, 0.0), (1.0, 1.0));
+        assert!(r > 1.0 && l == 0.0, "hard right: {l} {r}");
+        let (l, r) = energy((1.0, 0.0), (0.0, 0.0));
+        assert!((l / r - 1.0).abs() < 1e-3, "centre: {l} {r}");
+        let (half, _) = energy((0.5, 0.0), (0.0, 0.0));
+        assert!((half / l - 0.25).abs() < 0.01, "half level: {}", half / l);
+        assert_eq!(energy((0.0, 0.0), (0.0, 0.0)), (0.0, 0.0));
+        // a layer turned down switches itself off
+        let mut s = Stacker::new(sr);
+        let mut st = StackSettings::default();
+        st.layers[1].level = 0.8;
+        s.set(&st);
+        assert!(s.is_active());
+        st.layers[1].level = 0.0;
+        s.set(&st);
+        for &v in &x[..9600] {
+            s.process(v, None, true);
+        }
+        assert!(!s.is_active());
+    }
+
+    #[test]
+    fn stacker_ducks_unvoiced_sounds_but_not_to_zero() {
+        let sr = 48000.0;
+        let x = voice_like(sr, 220.0, 48000);
+        let energy = |voiced: bool| -> f32 {
+            let y = stack(sr, &x, None, voiced, 5.0, |s| s.layers[0] = StackLayer { semi: 7.0, level: 1.0, pan: 0.0 });
+            y[9600..].iter().map(|v| v.0 * v.0).sum()
+        };
+        let ratio = energy(false) / energy(true);
+        let want = Stacker::UNVOICED_GAIN * Stacker::UNVOICED_GAIN;
+        assert!(ratio > 0.8 * want && ratio < 1.25 * want, "unvoiced / voiced energy {ratio}");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_space_modules() {
+        let sr = 48000.0;
+        let n = sr as usize * 10;
+        let x = vocal_noise(n, sr);
+        let time = |name: &str, f: &mut dyn FnMut(f32) -> f32| {
+            let t0 = std::time::Instant::now();
+            let mut acc = 0.0f32;
+            for &v in &x {
+                acc += f(v);
+            }
+            println!("{name:<22} {:6.1} ns/sample ({acc:.1})", t0.elapsed().as_secs_f64() / n as f64 * 1e9);
+        };
+        let mut d = Doubler::new(sr);
+        d.set_params(0.4, 0.8, 16.0, 8.0);
+        time("doubler", &mut |v| d.process(v).0);
+        for layers in [1usize, 2] {
+            let mut s = Stacker::new(sr);
+            let mut st = StackSettings::default();
+            for l in st.layers.iter_mut().take(layers) {
+                l.level = 0.5;
+            }
+            s.set(&st);
+            time(&format!("stacker {layers} layer(s)"), &mut |v| s.process(v, Some(200.0), true).0);
+        }
+        let mut s = Stacker::new(sr);
+        time("stacker off", &mut |v| s.process(v, Some(200.0), true).0);
+        for mode in [DelayMode::Normal, DelayMode::Reverse] {
+            let mut d = StereoDelay::new(sr);
+            d.set_params(0.3, 0.4, 0.3, true, 200.0, 6000.0, 0.5);
+            d.set_mode(mode);
+            let mut duck = Ducker::new(sr);
+            time(&format!("delay {mode:?}"), &mut |v| d.process(v, duck.process(v)).0);
+        }
+        let mut r = Reverb::new(sr);
+        r.set_params(0.5, 1.8, 20.0, 7000.0, 250.0, 0.3, 1.0, 0.5);
+        let mut duck = Ducker::new(sr);
+        time("reverb", &mut |v| r.process(v, duck.process(v)).0);
+        let mut r = Reverb::new(sr);
+        let mut i = 0usize;
+        time("reverb, size dragged", &mut |v| {
+            if i.is_multiple_of(64) {
+                r.set_params(0.2 + 0.6 * ((i / 64) % 200) as f32 / 200.0, 1.8, 20.0, 7000.0, 250.0, 0.3, 1.0, 0.5);
+            }
+            i += 1;
+            r.process(v, 0.3).0
+        });
+    }
 }
+

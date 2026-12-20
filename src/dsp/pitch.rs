@@ -169,7 +169,7 @@ impl PitchDetector {
         let len = 2 * self.half + 1;
         let start = self.pos.wrapping_sub(len - 1);
         for i in 0..len {
-            self.frame[i] = self.buf[(start + i) & mask];
+            self.frame[i] = self.buf[start.wrapping_add(i) & mask];
         }
         let time = self.n as f64 - self.delay;
         let (c, w) = (self.half, self.w);
@@ -223,7 +223,12 @@ impl PitchDetector {
         if self.prev_tau > 0.0 && (pick.0 as f32 / self.prev_tau).log2().abs() > 0.3 {
             let close = cand.iter().copied().filter(|c| (c.0 as f32 / self.prev_tau).log2().abs() < 0.34);
             if let Some(nb) = close.min_by(|a, b| a.1.total_cmp(&b.1)) {
-                if nb.1 < pick.1 + 0.1 {
+                // a dip at a whole multiple of the pick is that tone's own subharmonic dip (after a
+                // leap up by about an octave it sits right at the old period): only clearly
+                // better counts there, or the tracker locks an octave (or more) low
+                let k = (nb.0 as f32 / pick.0 as f32).round();
+                let multiple = k >= 2.0 && (nb.0 as f32 / (k * pick.0 as f32) - 1.0).abs() < 0.08;
+                if if multiple { nb.1 < pick.1 - 0.05 } else { nb.1 < pick.1 + 0.1 } {
                     pick = nb;
                 }
             }
@@ -265,6 +270,10 @@ pub fn scale_mask(scale: usize) -> u16 {
         3 => &[0, 2, 3, 5, 7, 8, 11], // harmonic minor
         4 => &[0, 2, 4, 7, 9],        // major pentatonic
         5 => &[0, 3, 5, 7, 10],       // minor pentatonic
+        6 => &[0, 2, 3, 5, 7, 9, 10], // dorian
+        7 => &[0, 1, 3, 5, 7, 8, 10], // phrygian
+        8 => &[0, 2, 4, 5, 7, 9, 10], // mixolydian
+        9 => &[0, 3, 5, 6, 7, 10],    // blues
         _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     };
     steps.iter().fold(0u16, |m, s| m | (1 << s))
@@ -410,6 +419,55 @@ pub(crate) mod tests {
         assert_eq!(nearest_note(66.4, 0, chrom), 66.0);
         assert!(in_scale(64.0, 0, mask) && !in_scale(66.0, 0, mask));
         assert!(in_scale(68.0, 8, scale_mask(2))); // G# in G# minor
+    }
+
+    #[test]
+    fn modes_and_blues() {
+        let pcs = |scale: usize| (0..12).filter(|&s| scale_mask(scale) & (1 << s) != 0).collect::<Vec<_>>();
+        assert_eq!(pcs(6), [0, 2, 3, 5, 7, 9, 10]); // dorian
+        assert_eq!(pcs(7), [0, 1, 3, 5, 7, 8, 10]); // phrygian
+        assert_eq!(pcs(8), [0, 2, 4, 5, 7, 9, 10]); // mixolydian
+        assert_eq!(pcs(9), [0, 3, 5, 6, 7, 10]); // blues
+        assert_eq!(pcs(10), (0..12).collect::<Vec<_>>()); // unknown: chromatic
+        // D dorian = the white keys: C#+40c goes to D
+        assert_eq!(nearest_note(61.4, 2, scale_mask(6)), 62.0);
+        assert!(in_scale(71.0, 2, scale_mask(6)) && !in_scale(70.0, 2, scale_mask(6)));
+        // E phrygian has F, not F#
+        assert_eq!(nearest_note(65.7, 4, scale_mask(7)), 65.0);
+        // G mixolydian has F, not F#
+        assert!(in_scale(65.0, 7, scale_mask(8)) && !in_scale(66.0, 7, scale_mask(8)));
+        // A blues: A C D D# E G; G#+40c -> A (60c) rather than G (140c), A#/B -> A or C by distance
+        let blues = scale_mask(9);
+        assert_eq!(nearest_note(68.4, 9, blues), 69.0);
+        assert_eq!(nearest_note(63.2, 9, blues), 63.0);
+        assert_eq!(nearest_note(70.4, 9, blues), 69.0);
+        assert_eq!(nearest_note(71.6, 9, blues), 72.0);
+    }
+
+    #[test]
+    fn follows_upward_leaps_of_an_octave_and_more() {
+        // the new tone also dips at twice (three times) its period, right where the old voice
+        // was: the tracker must take the new pitch, not stay an octave (or more) low
+        for sr in [44100.0f32, 48000.0] {
+            for (f1, f2) in [(196.0f32, 392.0f32), (165.0, 370.0), (130.0, 392.0), (220.0, 415.0)] {
+                let step = (sr * 0.4) as usize;
+                let mut x = voice_like(sr, f1, step);
+                x.extend(voice_like(sr, f2, step));
+                let mut det = PitchDetector::new(sr);
+                let (mut ok, mut all) = (0, 0);
+                for &v in &x {
+                    if let Some(e) = det.push(v) {
+                        if e.time > step as f64 + 0.02 * sr as f64 && e.freq > 0.0 && e.clarity > 0.5 {
+                            all += 1;
+                            if (1200.0 * (e.freq / f2).log2()).abs() < 50.0 {
+                                ok += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(all > 50 && ok == all, "{sr}: {f1} -> {f2} Hz: {ok}/{all} estimates on the new pitch");
+            }
+        }
     }
 }
 

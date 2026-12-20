@@ -467,6 +467,8 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
 
         let mut window = inner.editor_window.borrow_mut();
         if window.is_none() {
+            // VoxChain patch: remembered for `Vst3HostHooks::editor_parent()`
+            inner.editor_parent.store(parent as usize, Ordering::Relaxed);
             let parent_handle = if unsafe { fid_matches(type_, kPlatformTypeX11EmbedWindowID) } {
                 #[allow(clippy::unnecessary_cast)]
                 let w = parent as usize as c_ulong;
@@ -598,6 +600,7 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
         let mut editor_handle = inner.editor_window.borrow_mut();
         if editor_handle.is_some() {
             inner.is_editor_open.store(false, Ordering::SeqCst);
+            inner.editor_parent.store(0, Ordering::Relaxed);
             *editor_handle = None;
 
             kResultOk

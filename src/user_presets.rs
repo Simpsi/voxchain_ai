@@ -13,7 +13,8 @@ use crate::model::ChainSpec;
 /// More would make the menu unusable; the rest stays on disk.
 pub const MAX_LISTED: usize = 200;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UserPreset {
     #[serde(flatten)]
     pub spec: ChainSpec,
@@ -38,7 +39,7 @@ pub fn dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("VoxChain").join("Presets"))
 }
 
-/// All presets in `dir`, sorted by name. Broken files are skipped.
+/// All presets in `dir`, sorted by name. Files that are no JSON chain are skipped.
 pub fn list_in(dir: &Path) -> Vec<UserPreset> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -49,8 +50,7 @@ pub fn list_in(dir: &Path) -> Vec<UserPreset> {
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
         .filter_map(|p| {
             let text = std::fs::read_to_string(&p).ok()?;
-            let mut up: UserPreset = serde_json::from_str(&text).ok()?;
-            up.spec = up.spec.sanitized();
+            let mut up = parse_preset(&text)?;
             if up.spec.name.trim().is_empty() {
                 up.spec.name = p.file_stem()?.to_string_lossy().into_owned();
             }
@@ -61,6 +61,22 @@ pub fn list_in(dir: &Path) -> Vec<UserPreset> {
     out.sort_by_key(|p| p.spec.name.to_lowercase());
     out.truncate(MAX_LISTED);
     out
+}
+
+/// One preset file. Read like a pasted chain: fields that are missing (older/newer version,
+/// edited by hand) or unusable get the defaults instead of hiding the whole preset.
+fn parse_preset(text: &str) -> Option<UserPreset> {
+    let v: serde_json::Value = serde_json::from_str(crate::ai::strip_bom(text)).ok()?;
+    let (pasted, applied) = crate::ai::chain_from_value(&v, &ChainSpec::default()).ok()?;
+    let named = v.get("name").and_then(|n| n.as_str()).is_some_and(|n| !n.trim().is_empty());
+    if applied == 0 && !named {
+        return None;
+    }
+    let slots = v
+        .get("slots")
+        .and_then(|s| serde_json::from_value::<Vec<SlotConfig>>(s.clone()).ok())
+        .unwrap_or_default();
+    Some(UserPreset { spec: pasted.spec, slots, file: PathBuf::new() })
 }
 
 pub fn list() -> Vec<UserPreset> {
@@ -118,7 +134,9 @@ pub fn file_stem(name: &str) -> String {
     let reserved = matches!(base, "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.as_bytes()[3].is_ascii_digit());
     if reserved {
-        format!("{s}_")
+        // the device name is the part before the first dot: "con.x" -> "con_.x"
+        let (b, rest) = s.split_at(base.len());
+        format!("{b}_{rest}")
     } else {
         s
     }
@@ -141,6 +159,9 @@ mod tests {
         assert_eq!(file_stem("  ...  "), "Preset");
         assert_eq!(file_stem("con"), "con_");
         assert_eq!(file_stem("COM3"), "COM3_");
+        assert_eq!(file_stem("con.x"), "con_.x");
+        assert_eq!(file_stem("Lpt1.Vocal Lead"), "Lpt1_.Vocal Lead");
+        assert_eq!(file_stem("Console"), "Console");
         assert_eq!(file_stem("Comet"), "Comet");
         assert_eq!(file_stem("Lead."), "Lead");
         assert!(file_stem(&"x".repeat(200)).len() <= 60);
@@ -180,6 +201,32 @@ mod tests {
 
         delete(&l[0]).unwrap();
         assert_eq!(list_in(&d).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn incomplete_and_bom_files_still_load() {
+        let d = tmp_dir("lenient");
+        std::fs::create_dir_all(&d).unwrap();
+        // hand-edited: BOM, no explanation, modules without newer fields, one odd value
+        std::fs::write(
+            d.join("alt.json"),
+            "\u{feff}{\"name\": \"Alt\", \"tune\": {\"enabled\": true, \"key\": \"Bb\"}, \"reverb\": {\"mix_pct\": \"20 %\"}, \"slots\": \"kaputt\"}",
+        )
+        .unwrap();
+        // no name: the file name is used
+        std::fs::write(d.join("Ohne Namen.json"), r#"{"eq": {"hpf_hz": 140}}"#).unwrap();
+        std::fs::write(d.join("andere.json"), r#"{"foo": 1}"#).unwrap();
+        let l = list_in(&d);
+        assert_eq!(l.len(), 2, "a JSON file without any chain values is not a preset");
+        assert_eq!(l[0].spec.name, "Alt");
+        assert!(l[0].spec.settings.tune.enabled);
+        assert_eq!(l[0].spec.settings.tune.key, crate::model::Key::As);
+        assert_eq!(l[0].spec.settings.reverb.mix_pct, 20.0);
+        assert_eq!(l[0].spec.settings.eq, crate::model::Settings::default().eq);
+        assert!(l[0].slots.is_empty());
+        assert_eq!(l[1].spec.name, "Ohne Namen");
+        assert_eq!(l[1].spec.settings.eq.hpf_hz, 140.0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

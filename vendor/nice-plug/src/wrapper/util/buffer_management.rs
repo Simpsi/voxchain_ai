@@ -302,12 +302,18 @@ impl BufferManager {
                     }
 
                     // In case we were provided too few channels we'll fill the rest with zeroes to
-                    // avoid unexpected situations
-                    for channel in input_storage
-                        .iter_mut()
-                        .skip(input_channel_pointers.num_channels)
-                    {
-                        channel.fill(0.0);
+                    // avoid unexpected situations.
+                    // VoxChain patch: a mono signal on a stereo input goes to every channel
+                    // (upstream left the second channel silent), and the missing channels get the
+                    // block's length like the others.
+                    let provided = input_channel_pointers.num_channels.min(input_storage.len());
+                    let (head, missing) = input_storage.split_at_mut(provided);
+                    for channel in missing {
+                        channel.resize(num_samples, 0.0);
+                        match head.first() {
+                            Some(first) if provided == 1 => channel.copy_from_slice(first),
+                            _ => channel.fill(0.0),
+                        }
                     }
                 }
                 None => {

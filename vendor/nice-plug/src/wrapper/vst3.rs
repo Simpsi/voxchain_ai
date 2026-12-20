@@ -20,6 +20,35 @@ pub use wrapper::Wrapper;
 
 use crate::wrapper::vst3::subcategories::Vst3SubCategory;
 
+/// VoxChain patch: handles a plugin can keep to reach its VST3 host outside of the process and GUI
+/// contexts, see [`Vst3Plugin::vst3_host_hooks()`].
+#[derive(Clone)]
+pub struct Vst3HostHooks {
+    mark_dirty: std::sync::Arc<dyn Fn() + Send + Sync>,
+    editor_parent: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
+}
+
+impl Vst3HostHooks {
+    pub(crate) fn new(
+        mark_dirty: std::sync::Arc<dyn Fn() + Send + Sync>,
+        editor_parent: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
+    ) -> Self {
+        Self { mark_dirty, editor_parent }
+    }
+
+    /// Tells the host that state outside of the parameters changed
+    /// (`IComponentHandler2::setDirty`), so it offers to save the project. Any thread.
+    pub fn mark_dirty(&self) {
+        (self.mark_dirty)()
+    }
+
+    /// The native window (HWND on Windows) the host embedded this instance's editor in, 0 while
+    /// the editor is closed.
+    pub fn editor_parent(&self) -> usize {
+        (self.editor_parent)()
+    }
+}
+
 /// Provides auxiliary metadata needed for a VST3 plugin.
 pub trait Vst3Plugin: Plugin {
     /// The unique class ID that identifies this particular plugin. You can use the
@@ -36,6 +65,14 @@ pub trait Vst3Plugin: Plugin {
     /// [`VST3_CLASS_ID`][Self::VST3_CLASS_ID`] in the correct order for the current platform so
     /// projects and presets can be shared between platforms. This should not be overridden.
     const PLATFORM_VST3_CLASS_ID: [u8; 16] = swap_vst3_uid_byte_order(Self::VST3_CLASS_ID);
+
+    /// VoxChain patch: report an infinite tail (`kInfiniteTail`) from the start instead of only
+    /// after the first process call returned `ProcessStatus::KeepAlive` (hosts may ask before).
+    const VST3_INFINITE_TAIL: bool = false;
+
+    /// VoxChain patch: called once right after the wrapper was created, with handles the plugin
+    /// can keep (see [`Vst3HostHooks`]).
+    fn vst3_host_hooks(&mut self, _hooks: Vst3HostHooks) {}
 }
 
 #[cfg(not(target_os = "windows"))]

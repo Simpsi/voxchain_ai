@@ -47,8 +47,7 @@ pub fn write_wstr(src: &str, dst: &mut [TChar]) {
 /// Reads a null-terminated VST3 UTF-16 string.
 pub fn read_wstr(src: &[TChar]) -> String {
     let len = src.iter().position(|c| *c == 0).unwrap_or(src.len());
-    let units: Vec<u16> = src[..len].iter().map(|c| *c as u16).collect();
-    String::from_utf16_lossy(&units)
+    String::from_utf16_lossy(&src[..len])
 }
 
 /// Reads a fixed-size, null-terminated 8-bit string (class names, categories).
@@ -117,15 +116,37 @@ impl EditQueue {
         }
     }
 
-    /// Audio thread: takes all pending edits without ever blocking.
-    pub fn drain(&self, mut f: impl FnMut(u32, f64)) {
+    /// Audio thread: hands the pending edits to `f` in order until it returns false (no room
+    /// left in this block); the rest stays queued for the next block. Never blocks.
+    pub fn drain(&self, mut f: impl FnMut(u32, f64) -> bool) {
         if let Some(mut q) = self.edits.try_lock() {
-            for (id, v) in q.drain(..) {
-                f(id, v);
+            let mut taken = 0;
+            for &(id, v) in q.iter() {
+                if !f(id, v) {
+                    break;
+                }
+                taken += 1;
             }
+            q.drain(..taken);
         }
     }
+
+    pub fn len(&self) -> usize {
+        self.edits.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
+
+/// Called when a hosted plugin asks for something only the main thread can do.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Restart requests that need the plugin to be set up again on the main thread.
+pub const RELOAD_FLAGS: u32 = (RestartFlags_::kIoChanged | RestartFlags_::kReloadComponent) as u32;
+/// The latency request, handled by the audio thread.
+pub const LATENCY_FLAG: u32 = RestartFlags_::kLatencyChanged as u32;
 
 pub struct Handler {
     pub edits: Arc<EditQueue>,
@@ -133,10 +154,12 @@ pub struct Handler {
     pub dirty: Arc<AtomicBool>,
     /// RestartFlags requested by the plugin (e.g. latency changed)
     pub restart: Arc<AtomicU32>,
+    /// wakes the slot manager for requests the main thread handles (see [`RELOAD_FLAGS`])
+    pub wake: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Class for Handler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IComponentHandler2);
 }
 
 impl IComponentHandlerTrait for Handler {
@@ -155,8 +178,39 @@ impl IComponentHandlerTrait for Handler {
     }
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
-        self.restart.fetch_or(flags as u32, Ordering::AcqRel);
-        self.dirty.store(true, Ordering::Relaxed);
+        let flags = flags as u32;
+        self.restart.fetch_or(flags, Ordering::AcqRel);
+        // a preset picked in the plugin's own window; a latency change alone is nothing to save
+        if flags & RestartFlags_::kParamValuesChanged as u32 != 0 {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+        if flags & RELOAD_FLAGS != 0 {
+            let wake = self.wake.lock().clone();
+            if let Some(w) = wake {
+                w();
+            }
+        }
+        kResultOk
+    }
+}
+
+impl IComponentHandler2Trait for Handler {
+    unsafe fn setDirty(&self, state: TBool) -> tresult {
+        if state != 0 {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+        kResultOk
+    }
+
+    unsafe fn requestOpenEditor(&self, _name: FIDString) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn startGroupEdit(&self) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn finishGroupEdit(&self) -> tresult {
         kResultOk
     }
 }
@@ -341,12 +395,16 @@ impl ParamChanges {
         Some(n)
     }
 
-    /// Host side: a value change at the start of the block.
-    pub fn add(&self, id: u32, value: f64) {
-        if let Some(i) = self.queue_for(id) {
-            let mut p = self.queues[i].points.lock();
-            p.clear();
-            p.push((0, value));
+    /// Host side: a value change at the start of the block. False when all queues are taken.
+    pub fn add(&self, id: u32, value: f64) -> bool {
+        match self.queue_for(id) {
+            Some(i) => {
+                let mut p = self.queues[i].points.lock();
+                p.clear();
+                p.push((0, value));
+                true
+            }
+            None => false,
         }
     }
 
@@ -458,7 +516,7 @@ impl IAttributeListTrait for AttrList {
         let mut v = Vec::new();
         let mut i = 0;
         while *string.add(i) != 0 && i < 1 << 16 {
-            v.push(*string.add(i) as u16);
+            v.push(*string.add(i));
             i += 1;
         }
         self.map.lock().insert(k, Attr::Str(v));
@@ -515,6 +573,12 @@ impl IAttributeListTrait for AttrList {
 pub struct Message {
     id: Mutex<CString>,
     attrs: ComWrapper<AttrList>,
+}
+
+impl Default for Message {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Message {
@@ -585,6 +649,26 @@ mod tests {
         pc.clear();
         assert!(pc.is_empty());
 
+        // more edits than one block takes: the rest waits for the next block, nothing is lost
+        let q = EditQueue::default();
+        for id in 0..10 {
+            q.push(id, id as f64 / 10.0);
+        }
+        let small = ParamChanges::new(4);
+        q.drain(|id, v| small.add(id, v));
+        assert_eq!(small.used.load(Ordering::Relaxed), 4);
+        assert_eq!(q.len(), 6);
+        small.clear();
+        q.drain(|id, v| small.add(id, v));
+        small.clear();
+        q.drain(|id, v| small.add(id, v));
+        assert!(q.is_empty());
+        let p: ComPtr<IParameterChanges> = small.to_com_ptr().unwrap();
+        unsafe {
+            let last = vst3::ComRef::from_raw(p.getParameterData(1)).unwrap();
+            assert_eq!(last.getParameterId(), 9);
+        }
+
         let host = ComWrapper::new(HostApp);
         let h: ComPtr<IHostApplication> = host.to_com_ptr().unwrap();
         unsafe {
@@ -593,13 +677,13 @@ mod tests {
             let mut obj = ptr::null_mut();
             assert_eq!(h.createInstance(&mut cid, &mut iid, &mut obj), kResultOk);
             let m = ComPtr::<IMessage>::from_raw(obj as *mut IMessage).unwrap();
-            m.setMessageID(b"hi\0".as_ptr() as FIDString);
+            m.setMessageID(c"hi".as_ptr());
             assert_eq!(CStr::from_ptr(m.getMessageID()).to_str().unwrap(), "hi");
             let a = vst3::ComRef::from_raw(m.getAttributes()).unwrap();
             let blob = [1u8, 2, 3];
-            a.setBinary(b"b\0".as_ptr() as AttrID, blob.as_ptr() as *const c_void, 3);
+            a.setBinary(c"b".as_ptr(), blob.as_ptr() as *const c_void, 3);
             let (mut d, mut n) = (ptr::null(), 0u32);
-            assert_eq!(a.getBinary(b"b\0".as_ptr() as AttrID, &mut d, &mut n), kResultOk);
+            assert_eq!(a.getBinary(c"b".as_ptr(), &mut d, &mut n), kResultOk);
             assert_eq!(std::slice::from_raw_parts(d as *const u8, n as usize), &blob);
         }
     }

@@ -1,6 +1,146 @@
 //! Tone shaping: clean-up EQ, tone/air EQ and anti-aliased saturation.
+//!
+//! Nothing jumps when a parameter moves: `set()` / `set_params()` only store targets.
+//! Frequencies and Q glide in log space, gains in dB, and the filter coefficients follow every
+//! `GLIDE_STEP` samples while something moves, so knob turns and automation never zipper.
+//! Settings given before the first sample (or after `reset()`) apply at once.
 
 use super::biquad::{Biquad, Coeffs, BUTTER4_Q};
+
+// ---------------------------------------------------------------------------------------------
+// Parameter glides and small filters
+// ---------------------------------------------------------------------------------------------
+
+/// Samples between coefficient updates while a parameter glides.
+const GLIDE_STEP: u32 = 16;
+/// Time constant of the parameter glides.
+const GLIDE_MS: f32 = 20.0;
+
+/// Parameters of one module on their way to the targets (in their glide domain: log2 Hz,
+/// log2 Q, dB, amounts), one step every `GLIDE_STEP` samples.
+#[derive(Clone, Copy)]
+struct Glide<const N: usize> {
+    cur: [f32; N],
+    target: [f32; N],
+    coeff: f32,
+    tick: u32,
+    moving: bool,
+}
+
+impl<const N: usize> Glide<N> {
+    fn new(sr: f32) -> Self {
+        Self {
+            cur: [0.0; N],
+            target: [0.0; N],
+            coeff: (-(GLIDE_STEP as f32) / (GLIDE_MS * 0.001 * sr)).exp(),
+            tick: 0,
+            moving: false,
+        }
+    }
+
+    fn snap(&mut self, v: [f32; N]) {
+        self.cur = v;
+        self.target = v;
+        self.moving = false;
+    }
+
+    fn set_target(&mut self, v: [f32; N]) {
+        self.target = v;
+        self.moving = self.cur != v;
+    }
+
+    /// Once per sample; true when the values moved (time to recompute the coefficients).
+    #[inline]
+    fn advance(&mut self) -> bool {
+        if !self.moving {
+            return false;
+        }
+        self.tick += 1;
+        if self.tick < GLIDE_STEP {
+            return false;
+        }
+        self.tick = 0;
+        let k = 1.0 - self.coeff;
+        let mut moving = false;
+        for (c, &t) in self.cur.iter_mut().zip(self.target.iter()) {
+            let d = t - *c;
+            if d.abs() < 1e-3 {
+                *c = t;
+            } else {
+                *c += d * k;
+                moving = true;
+            }
+        }
+        self.moving = moving;
+        true
+    }
+}
+
+/// Small f32 Butterworth low-pass (TDF-II) for the band limits of the harmonics.
+#[derive(Clone, Copy, Default)]
+struct Lp2 {
+    b0: f32,
+    b1: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Lp2 {
+    fn new(sr: f32, f: f32) -> Self {
+        let c = Coeffs::lowpass(sr, f, std::f32::consts::FRAC_1_SQRT_2);
+        Self { b0: c.b0 as f32, b1: c.b1 as f32, a1: c.a1 as f32, a2: c.a2 as f32, z1: 0.0, z2: 0.0 }
+    }
+
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b0 * x - self.a2 * y;
+        y
+    }
+}
+
+/// TPT state-variable low-pass (Butterworth): stays clean while its cutoff moves.
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Svf {
+    fn set(&mut self, sr: f32, f: f32) {
+        let g = (std::f32::consts::PI * f.min(0.49 * sr) / sr).tan();
+        self.a1 = 1.0 / (1.0 + g * (g + std::f32::consts::SQRT_2));
+        self.a2 = g * self.a1;
+        self.a3 = g * self.a2;
+    }
+
+    /// Starts settled on `x`: no transient when it is switched in.
+    fn reset_to(&mut self, x: f32) {
+        self.ic1 = 0.0;
+        self.ic2 = x;
+    }
+
+    #[inline]
+    fn lowpass(&mut self, x: f32) -> f32 {
+        let v3 = x - self.ic2;
+        let v1 = self.a1 * self.ic1 + self.a2 * v3;
+        let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        v2
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // "Analog" harmonics for boosting EQ bands
@@ -25,10 +165,12 @@ fn soft_limit(u: f32) -> f32 {
 
 /// Harmonics for one boosting band, the way the tube or transformer stage of an analog EQ
 /// colours a boost: what the band adds is turned into 2nd and 3rd harmonics (Chebyshev
-/// polynomials of the signal normalised to its own level, a little more on loud parts) and only
-/// what lies above the band is mixed in. Cuts never make harmonics.
-#[derive(Clone, Copy, Default)]
+/// polynomials of the signal normalised to its own level) and only what lies above the band is
+/// mixed in. Cuts never make harmonics. The amount follows the level like a real stage (2nd
+/// harmonics grow with the square of the level), so breaths and room noise get almost none.
+#[derive(Clone, Copy)]
 struct Harmonics {
+    sr: f32,
     target: f32,
     gain: f32,
     glide: f32,
@@ -37,20 +179,40 @@ struct Harmonics {
     env: f32,
     att: f32,
     rel: f32,
-    drive: f32,
-    tick: u32,
     hp: [Biquad; 2],
+    /// Low-pass the sources (2nd harmonics only from below 0.22 fs, 3rd from below 0.15 fs) so
+    /// the products stay below Nyquist; off where the source is band-limited already.
+    band_limit: bool,
+    lp2: Lp2,
+    lp3: Lp2,
 }
 
 impl Harmonics {
-    /// `above_hz`: products below this are dropped; `gain` 0 = off.
-    fn configure(&mut self, sr: f32, above_hz: f32, gain: f32, k2: f32, k3: f32) {
+    fn new(sr: f32, band_limit: bool) -> Self {
+        Self {
+            sr,
+            target: 0.0,
+            gain: 0.0,
+            glide: 1.0 - (-1.0 / (0.010 * sr)).exp(),
+            k2: 0.0,
+            k3: 0.0,
+            env: 0.0,
+            att: 1.0 - (-1.0 / (0.002 * sr)).exp(),
+            rel: 1.0 - (-1.0 / (0.040 * sr)).exp(),
+            hp: [Biquad::default(); 2],
+            band_limit,
+            lp2: Lp2::new(sr, 0.22 * sr),
+            lp3: Lp2::new(sr, 0.15 * sr),
+        }
+    }
+
+    /// `center_hz`: the band; products below `above_hz` are dropped; `gain` 0 = off.
+    fn configure(&mut self, center_hz: f32, above_hz: f32, gain: f32, k2: f32, k3: f32) {
+        let sr = self.sr;
         self.target = gain.max(0.0);
         self.k2 = k2;
-        self.k3 = k3;
-        self.att = 1.0 - (-1.0 / (0.002 * sr)).exp();
-        self.rel = 1.0 - (-1.0 / (0.040 * sr)).exp();
-        self.glide = 1.0 - (-1.0 / (0.010 * sr)).exp();
+        // the 3rd harmonics of a band near the top would fold back below Nyquist: fade them out
+        self.k3 = k3 * ((0.4 * sr - 3.0 * center_hz) / (0.1 * sr)).clamp(0.0, 1.0);
         let f = above_hz.min(sr * 0.45);
         self.hp[0].set(Coeffs::highpass(sr, f, BUTTER4_Q[0]));
         self.hp[1].set(Coeffs::highpass(sr, f, BUTTER4_Q[1]));
@@ -64,8 +226,9 @@ impl Harmonics {
     fn reset(&mut self) {
         self.env = 0.0;
         self.gain = self.target;
-        self.drive = 1.0;
         self.hp.iter_mut().for_each(|b| b.reset());
+        self.lp2.reset();
+        self.lp3.reset();
     }
 
     #[inline]
@@ -75,17 +238,20 @@ impl Harmonics {
         self.env += (e - self.env) * if e > self.env { self.att } else { self.rel };
         // peak amplitude of a sine with this mean square
         let a = (2.0 * self.env).sqrt();
-        self.tick += 1;
-        if self.tick >= 16 {
-            self.tick = 0;
-            self.drive = (a / HARM_REF).max(1e-6).powf(0.15).clamp(0.6, 1.4);
-        }
-        // normalised to a unit sine, Chebyshev polynomials give clean 2nd and 3rd harmonics;
-        // louder parts get more of them, like a real tube or transformer stage
-        let u = soft_limit(b / (a + 1e-6));
-        let u2 = u * u;
-        let d2 = self.drive * self.drive;
-        let h = a * d2 * (self.k2 * (2.0 * u2 - 1.0) + self.k3 * self.drive * (4.0 * u2 - 3.0) * u);
+        // drive: 1 at HARM_REF, the square root of the level (2nd harmonics grow with the level
+        // squared, the 3rd even faster), down to 0.1 for breaths and room noise
+        let d = (a * (1.0 / HARM_REF)).sqrt().clamp(0.1, 1.4);
+        let (s2, s3) = if self.band_limit {
+            let s2 = self.lp2.process(b);
+            (s2, self.lp3.process(s2))
+        } else {
+            (b, b)
+        };
+        // normalised to a unit sine, Chebyshev polynomials give clean 2nd and 3rd harmonics
+        let inv = 1.0 / (a + 1e-6);
+        let u2 = soft_limit(s2 * inv);
+        let u3 = soft_limit(s3 * inv);
+        let h = a * d * d * (self.k2 * (2.0 * u2 * u2 - 1.0) + self.k3 * d * (4.0 * u3 * u3 - 3.0) * u3);
         let y = self.hp[0].process(h);
         self.hp[1].process(y) * self.gain
     }
@@ -118,8 +284,15 @@ pub struct CleanEq {
     mid: Biquad,
     h_mud: Harmonics,
     h_mid: Harmonics,
-    cur: Option<CleanEqSettings>,
-    lpf_active: bool,
+    target: Option<CleanEqSettings>,
+    /// what the filters are set to now
+    now: Option<CleanEqSettings>,
+    glide: Glide<9>,
+    fresh: bool,
+    /// the low-pass is bypassed from 19.5 kHz up; switching it crossfades
+    lp_want: bool,
+    lp_mix: f32,
+    fade: f32,
 }
 
 impl CleanEq {
@@ -130,10 +303,15 @@ impl CleanEq {
             lp: [Biquad::default(); 2],
             mud: Biquad::default(),
             mid: Biquad::default(),
-            h_mud: Harmonics::default(),
-            h_mid: Harmonics::default(),
-            cur: None,
-            lpf_active: false,
+            h_mud: Harmonics::new(sr, true),
+            h_mid: Harmonics::new(sr, true),
+            target: None,
+            now: None,
+            glide: Glide::new(sr),
+            fresh: true,
+            lp_want: false,
+            lp_mix: 0.0,
+            fade: 1.0 / (0.005 * sr),
         }
     }
 
@@ -142,40 +320,116 @@ impl CleanEq {
         self.lp.iter_mut().for_each(|b| b.reset());
         self.mud.reset();
         self.mid.reset();
+        if let Some(t) = self.target {
+            self.glide.snap(Self::glide_values(&t));
+            self.apply();
+        }
         self.h_mud.reset();
         self.h_mid.reset();
+        self.lp_mix = if self.lp_want { 1.0 } else { 0.0 };
+        self.fresh = true;
+    }
+
+    fn glide_values(s: &CleanEqSettings) -> [f32; 9] {
+        [
+            s.hpf_hz.max(1.0).log2(),
+            s.lpf_hz.max(1.0).log2(),
+            s.mud_hz.max(1.0).log2(),
+            s.mud_db,
+            s.mud_q.max(0.01).log2(),
+            s.mid_hz.max(1.0).log2(),
+            s.mid_db,
+            s.mid_q.max(0.01).log2(),
+            s.analog,
+        ]
     }
 
     pub fn set(&mut self, s: CleanEqSettings) {
-        if self.cur == Some(s) {
+        if self.fresh || self.target.is_none() {
+            self.target = Some(s);
+            self.glide.snap(Self::glide_values(&s));
+            self.apply();
+            self.lp_mix = if self.lp_want { 1.0 } else { 0.0 };
             return;
         }
-        let sr = self.sr;
-        if s.hpf_24db {
-            self.hp[0].set(Coeffs::highpass(sr, s.hpf_hz, BUTTER4_Q[0]));
-            self.hp[1].set(Coeffs::highpass(sr, s.hpf_hz, BUTTER4_Q[1]));
-        } else {
-            self.hp[0].set(Coeffs::highpass(sr, s.hpf_hz, 0.707));
-            self.hp[1].set(Coeffs::identity());
+        if self.target == Some(s) {
+            return;
         }
-        self.lpf_active = s.lpf_hz < 19_500.0 && s.lpf_hz < sr * 0.45;
-        self.lp[0].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[0]));
-        self.lp[1].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[1]));
-        self.mud.set(Coeffs::peaking(sr, s.mud_hz, s.mud_q, s.mud_db));
-        self.mid.set(Coeffs::peaking(sr, s.mid_hz, s.mid_q, s.mid_db));
+        let slope_changed = self.target.is_none_or(|t| t.hpf_24db != s.hpf_24db);
+        self.target = Some(s);
+        self.glide.set_target(Self::glide_values(&s));
+        if slope_changed || !self.glide.moving {
+            self.apply();
+        }
+    }
+
+    /// Points the filters at the current (gliding) values; only sections that moved are
+    /// recomputed. Settled, the exact target values are used.
+    fn apply(&mut self) {
+        let Some(t) = self.target else { return };
+        let s = if self.glide.moving {
+            let c = self.glide.cur;
+            CleanEqSettings {
+                hpf_hz: c[0].exp2(),
+                hpf_24db: t.hpf_24db,
+                lpf_hz: c[1].exp2(),
+                mud_hz: c[2].exp2(),
+                mud_db: c[3],
+                mud_q: c[4].exp2(),
+                mid_hz: c[5].exp2(),
+                mid_db: c[6],
+                mid_q: c[7].exp2(),
+                analog: c[8],
+            }
+        } else {
+            t
+        };
+        let sr = self.sr;
+        let first = self.now.is_none();
+        let o = self.now.unwrap_or(s);
+        if first || s.hpf_hz != o.hpf_hz || s.hpf_24db != o.hpf_24db {
+            if s.hpf_24db {
+                self.hp[0].set(Coeffs::highpass(sr, s.hpf_hz, BUTTER4_Q[0]));
+                self.hp[1].set(Coeffs::highpass(sr, s.hpf_hz, BUTTER4_Q[1]));
+            } else {
+                self.hp[0].set(Coeffs::highpass(sr, s.hpf_hz, 0.707));
+                self.hp[1].set(Coeffs::identity());
+            }
+        }
+        if first || s.lpf_hz != o.lpf_hz {
+            self.lp_want = s.lpf_hz < 19_500.0 && s.lpf_hz < sr * 0.45;
+            self.lp[0].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[0]));
+            self.lp[1].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[1]));
+        }
         let amt = |db: f32| if db > 0.0 { s.analog.clamp(0.0, 1.0) } else { 0.0 };
-        self.h_mud.configure(sr, 1.5 * s.mud_hz, amt(s.mud_db), 0.30, 0.12);
-        self.h_mid.configure(sr, 1.5 * s.mid_hz, amt(s.mid_db), 0.25, 0.12);
-        self.cur = Some(s);
+        let analog = s.analog != o.analog;
+        if first || analog || s.mud_hz != o.mud_hz || s.mud_db != o.mud_db || s.mud_q != o.mud_q {
+            self.mud.set(Coeffs::peaking(sr, s.mud_hz, s.mud_q, s.mud_db));
+            self.h_mud.configure(s.mud_hz, 1.5 * s.mud_hz, amt(s.mud_db), 0.30, 0.12);
+        }
+        if first || analog || s.mid_hz != o.mid_hz || s.mid_db != o.mid_db || s.mid_q != o.mid_q {
+            self.mid.set(Coeffs::peaking(sr, s.mid_hz, s.mid_q, s.mid_db));
+            self.h_mid.configure(s.mid_hz, 1.5 * s.mid_hz, amt(s.mid_db), 0.25, 0.12);
+        }
+        self.now = Some(s);
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
+        self.fresh = false;
+        if self.glide.advance() {
+            self.apply();
+        }
         let y0 = self.hp[0].process(x);
         let mut y = self.hp[1].process(y0);
-        if self.lpf_active {
+        if self.lp_want || self.lp_mix > 0.0 {
+            if self.lp_mix <= 0.0 {
+                self.lp.iter_mut().for_each(|b| b.reset());
+            }
             let y1 = self.lp[0].process(y);
-            y = self.lp[1].process(y1);
+            let yl = self.lp[1].process(y1);
+            self.lp_mix = if self.lp_want { (self.lp_mix + self.fade).min(1.0) } else { (self.lp_mix - self.fade).max(0.0) };
+            y = if self.lp_mix >= 1.0 { yl } else { y + (yl - y) * self.lp_mix };
         }
         let m = self.mud.process(y);
         let d = self.mid.process(m);
@@ -221,7 +475,15 @@ pub struct ToneEq {
     /// what lies below the low shelf, the source of its harmonics, and the shelf's boost factor
     low_src: [Biquad; 2],
     low_boost: f32,
-    cur: Option<ToneSettings>,
+    target: Option<ToneSettings>,
+    /// what the filters are set to now
+    now: Option<ToneSettings>,
+    glide: Glide<8>,
+    fresh: bool,
+    /// air exciter turned down while the de-esser works (linear, glides)
+    duck: f32,
+    duck_t: f32,
+    duck_c: f32,
 }
 
 impl ToneEq {
@@ -231,13 +493,19 @@ impl ToneEq {
             low: Biquad::default(),
             pres: Biquad::default(),
             air: Biquad::default(),
-            h_low: Harmonics::default(),
-            h_pres: Harmonics::default(),
-            h_air: Harmonics::default(),
+            h_low: Harmonics::new(sr, false),
+            h_pres: Harmonics::new(sr, true),
+            h_air: Harmonics::new(sr, false),
             air_src: [Biquad::default(); 2],
             low_src: [Biquad::default(); 2],
             low_boost: 0.0,
-            cur: None,
+            target: None,
+            now: None,
+            glide: Glide::new(sr),
+            fresh: true,
+            duck: 1.0,
+            duck_t: 1.0,
+            duck_c: (-1.0 / (0.002 * sr)).exp(),
         }
     }
 
@@ -245,45 +513,117 @@ impl ToneEq {
         self.low.reset();
         self.pres.reset();
         self.air.reset();
+        if let Some(t) = self.target {
+            self.glide.snap(Self::glide_values(&t));
+            self.apply();
+        }
         self.h_low.reset();
         self.h_pres.reset();
         self.h_air.reset();
         self.air_src.iter_mut().for_each(|b| b.reset());
         self.low_src.iter_mut().for_each(|b| b.reset());
+        self.duck = self.duck_t;
+        self.fresh = true;
+    }
+
+    fn glide_values(s: &ToneSettings) -> [f32; 8] {
+        [
+            s.low_hz.max(1.0).log2(),
+            s.low_db,
+            s.pres_hz.max(1.0).log2(),
+            s.pres_db,
+            s.pres_q.max(0.01).log2(),
+            s.air_hz.max(1.0).log2(),
+            s.air_db,
+            s.analog,
+        ]
     }
 
     pub fn set(&mut self, s: ToneSettings) {
-        if self.cur == Some(s) {
+        if self.fresh || self.target.is_none() {
+            self.target = Some(s);
+            self.glide.snap(Self::glide_values(&s));
+            self.apply();
             return;
         }
+        if self.target == Some(s) {
+            return;
+        }
+        self.target = Some(s);
+        self.glide.set_target(Self::glide_values(&s));
+        if !self.glide.moving {
+            self.apply();
+        }
+    }
+
+    /// Turns the air exciter down while the de-esser works: pass the de-esser's gain reduction
+    /// (dB, <= 0; `DeEsser::gain_reduction_db`) once per block. The exciter's harmonics drop by
+    /// twice that (they grow with the square of the sibilance), so esses are not squared into
+    /// 10-20 kHz fizz. 0 dB = no ducking; glides over about 2 ms.
+    pub fn set_air_duck(&mut self, deesser_gr_db: f32) {
+        self.duck_t = 10f32.powf(0.1 * deesser_gr_db.clamp(-60.0, 0.0));
+    }
+
+    /// Points the filters at the current (gliding) values; only sections that moved are
+    /// recomputed. Settled, the exact target values are used.
+    fn apply(&mut self) {
+        let Some(t) = self.target else { return };
+        let s = if self.glide.moving {
+            let c = self.glide.cur;
+            ToneSettings {
+                low_hz: c[0].exp2(),
+                low_db: c[1],
+                pres_hz: c[2].exp2(),
+                pres_db: c[3],
+                pres_q: c[4].exp2(),
+                air_hz: c[5].exp2(),
+                air_db: c[6],
+                analog: c[7],
+            }
+        } else {
+            t
+        };
         let sr = self.sr;
-        self.low.set(Coeffs::low_shelf(sr, s.low_hz, 0.707, s.low_db));
-        self.pres.set(Coeffs::peaking(sr, s.pres_hz, s.pres_q, s.pres_db));
-        // gentle, wide "air" shelf (Q 0.5 = smooth Baxandall-like slope)
-        let air_hz = s.air_hz.min(sr * 0.42);
-        self.air.set(Coeffs::high_shelf(sr, air_hz, 0.5, s.air_db));
+        let first = self.now.is_none();
+        let o = self.now.unwrap_or(s);
         let analog = s.analog.clamp(0.0, 1.0);
         let amt = |db: f32| if db > 0.0 { analog } else { 0.0 };
-        // low shelf: harmonics only from what really lies below the shelf (a voice whose
-        // fundamental sits higher gets none; the shelf's own transition would put phase-shifted
-        // copies on the voice's overtones and thin them out instead of warming)
-        self.h_low.configure(sr, 1.5 * s.low_hz, amt(s.low_db), 0.35, 0.15);
-        self.low_boost = 10f32.powf(s.low_db.max(0.0) / 20.0) - 1.0;
-        self.low_src[0].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[0]));
-        self.low_src[1].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[1]));
-        self.h_pres.configure(sr, 1.5 * s.pres_hz, amt(s.pres_db), 0.25, 0.10);
-        // air: an exciter. The shelf's own band would put its harmonics above Nyquist, so they
-        // come from the octave below (2nd harmonic only, kept under Nyquist) and land in the air
-        // band, as much as the shelf boosts.
-        let air_amt = if s.air_db > 0.0 { analog * (10f32.powf(s.air_db / 20.0) - 1.0).min(2.0) } else { 0.0 };
-        self.h_air.configure(sr, 0.8 * air_hz, air_amt, 0.35, 0.0);
-        self.air_src[0].set(Coeffs::highpass(sr, 0.5 * air_hz, 0.707));
-        self.air_src[1].set(Coeffs::lowpass(sr, (0.9 * air_hz).min(0.23 * sr), 0.707));
-        self.cur = Some(s);
+        let moved = first || s.analog != o.analog;
+        if moved || s.low_hz != o.low_hz || s.low_db != o.low_db {
+            self.low.set(Coeffs::low_shelf(sr, s.low_hz, 0.707, s.low_db));
+            // low shelf: harmonics only from what really lies below the shelf (a voice whose
+            // fundamental sits higher gets none; the shelf's own transition would put
+            // phase-shifted copies on the voice's overtones and thin them out instead of warming)
+            self.h_low.configure(s.low_hz, 1.5 * s.low_hz, amt(s.low_db), 0.35, 0.15);
+            self.low_boost = 10f32.powf(s.low_db.max(0.0) / 20.0) - 1.0;
+            self.low_src[0].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[0]));
+            self.low_src[1].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[1]));
+        }
+        if moved || s.pres_hz != o.pres_hz || s.pres_db != o.pres_db || s.pres_q != o.pres_q {
+            self.pres.set(Coeffs::peaking(sr, s.pres_hz, s.pres_q, s.pres_db));
+            self.h_pres.configure(s.pres_hz, 1.5 * s.pres_hz, amt(s.pres_db), 0.25, 0.10);
+        }
+        if moved || s.air_hz != o.air_hz || s.air_db != o.air_db {
+            // gentle, wide "air" shelf (Q 0.5 = smooth Baxandall-like slope)
+            let air_hz = s.air_hz.min(sr * 0.42);
+            self.air.set(Coeffs::high_shelf(sr, air_hz, 0.5, s.air_db));
+            // air: an exciter. The shelf's own band would put its harmonics above Nyquist, so
+            // they come from the octave below (2nd harmonic only, kept under Nyquist) and land in
+            // the air band, as much as the shelf boosts.
+            let air_amt = if s.air_db > 0.0 { analog * (10f32.powf(s.air_db / 20.0) - 1.0).min(2.0) } else { 0.0 };
+            self.h_air.configure(air_hz, 0.8 * air_hz, air_amt, 0.35, 0.0);
+            self.air_src[0].set(Coeffs::highpass(sr, 0.5 * air_hz, 0.707));
+            self.air_src[1].set(Coeffs::lowpass(sr, (0.9 * air_hz).min(0.23 * sr), 0.707));
+        }
+        self.now = Some(s);
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
+        self.fresh = false;
+        if self.glide.advance() {
+            self.apply();
+        }
         let l = self.low.process(x);
         let p = self.pres.process(l);
         let mut out = self.air.process(p);
@@ -298,143 +638,387 @@ impl ToneEq {
         if self.h_air.active() {
             let s0 = self.air_src[0].process(x);
             let s = self.air_src[1].process(s0);
-            out += self.h_air.process(s);
+            if self.duck != self.duck_t {
+                self.duck = self.duck_t + (self.duck - self.duck_t) * self.duck_c;
+                if (self.duck - self.duck_t).abs() < 1e-6 {
+                    self.duck = self.duck_t;
+                }
+            }
+            out += self.h_air.process(s) * self.duck;
         }
         out
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Saturation with first-order anti-derivative anti-aliasing (ADAA)
+// Saturation: residual ADAA (first-order anti-derivative anti-aliasing), fuzz and bit crusher
 // ---------------------------------------------------------------------------------------------
 
+/// Saturation curves, in parameter order (index 0..4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SatMode {
+    /// Biased tanh: 2nd and 3rd harmonics, tube-like.
     Warm,
+    /// tanh that gets darker the harder it is hit.
     Tape,
+    /// Hard clip.
     Crunch,
+    /// Biased hard clip: strong odd and even harmonics, raw and spitty (che / rage style).
+    Fuzz,
+    /// Sample-and-hold at `rate_hz` plus quantisation to `bits`: digital grit, aliasing intended.
+    Bitcrush,
 }
 
-/// log(cosh(x)) without overflow.
+impl SatMode {
+    pub const ALL: [SatMode; 5] = [SatMode::Warm, SatMode::Tape, SatMode::Crunch, SatMode::Fuzz, SatMode::Bitcrush];
+
+    /// Mode by index (0 Warm, 1 Tape, 2 Crunch, 3 Fuzz, 4 Bitcrush); out of range = Warm.
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or(SatMode::Warm)
+    }
+}
+
+/// Input bias of the warm curve (asymmetric tanh).
+const WARM_BIAS: f64 = 0.25;
+/// Input bias of the fuzz curve (asymmetric hard clip).
+const FUZZ_BIAS: f64 = 0.35;
+
+/// log(cosh(x)) and tanh(x) from one exp, without overflow.
 #[inline]
-fn log_cosh(x: f64) -> f64 {
+fn log_cosh_tanh(x: f64) -> (f64, f64) {
     let a = x.abs();
-    a + (-2.0 * a).exp().ln_1p() - std::f64::consts::LN_2
+    let e = (-2.0 * a).exp();
+    (a + e.ln_1p() - std::f64::consts::LN_2, ((1.0 - e) / (1.0 + e)).copysign(x))
 }
 
-pub struct Saturator {
-    mode: SatMode,
+/// Per-sample values the curves share.
+#[derive(Clone, Copy)]
+struct CoreParams {
     drive: f64,
-    mix: f32,
-    bias: f64,
-    tanh_bias: f64,
-    x1: f64,
-    f1: f64,
-    tape_lp: f32,
+    w_c: f32,
     tape_c: f32,
+    dc_r: f32,
+    levels: f32,
+    hold_inc: f32,
+}
+
+/// One saturation curve with its state (two of them run while a mode change crossfades).
+///
+/// Anti-aliasing works on the residual g(u) = f(u) - f'(0) u only: plain ADAA averages
+/// neighbouring samples (-3 dB at 12 kHz) and took the air off everything. Here the linear part
+/// passes exactly (small signals are untouched, at any mix) and only what the curve adds is
+/// ADAA-filtered. Where the curve is flat (clipping) the half-sample average of ADAA is the
+/// consistent result, so the step between sample and average is weighted by the local slope
+/// (smoothed): no air is lost in the linear region and no unclipped treble leaks past a clip.
+#[derive(Clone, Copy)]
+struct SatCore {
+    mode: SatMode,
+    bias: f64,
+    /// f(0) of the biased curve, subtracted so silence stays silent
+    off: f64,
+    /// log cosh(bias): makes G(0) = 0
+    lc_b: f64,
+    /// small-signal slope f'(0)
+    k: f64,
+    /// residual antiderivative G at the previous input
+    g1: f64,
+    /// local slope relative to k, smoothed (1 = linear region)
+    w: f32,
+    tape_lp: f32,
     dc_x1: f32,
     dc_y1: f32,
+    hold_phase: f32,
+    held: f32,
+}
+
+impl SatCore {
+    fn new(mode: SatMode) -> Self {
+        let bias = match mode {
+            SatMode::Warm => WARM_BIAS,
+            SatMode::Fuzz => FUZZ_BIAS,
+            _ => 0.0,
+        };
+        let (lc_b, tb) = log_cosh_tanh(bias);
+        let (off, k) = match mode {
+            SatMode::Warm => (tb, 1.0 - tb * tb),
+            SatMode::Fuzz => (bias, 1.0),
+            _ => (0.0, 1.0),
+        };
+        Self {
+            mode,
+            bias,
+            off,
+            lc_b,
+            k,
+            g1: 0.0,
+            w: 1.0,
+            tape_lp: 0.0,
+            dc_x1: 0.0,
+            dc_y1: 0.0,
+            hold_phase: 1.0,
+            held: 0.0,
+        }
+    }
+
+    /// Antiderivative of the residual (G(0) = 0) and the local slope relative to f'(0).
+    #[inline]
+    fn anti(&self, u: f64) -> (f64, f32) {
+        match self.mode {
+            SatMode::Warm | SatMode::Tape => {
+                let (lc, th) = log_cosh_tanh(u + self.bias);
+                (lc - self.lc_b - u * self.off - 0.5 * self.k * u * u, ((1.0 - th * th) / self.k) as f32)
+            }
+            SatMode::Crunch | SatMode::Fuzz => {
+                let e = (u + self.bias).abs() - 1.0;
+                if e > 0.0 {
+                    (-0.5 * e * e, 0.0)
+                } else {
+                    (0.0, 1.0)
+                }
+            }
+            SatMode::Bitcrush => (0.0, 1.0),
+        }
+    }
+
+    /// The residual itself, for inputs too close together for the divided difference.
+    #[inline]
+    fn resid(&self, u: f64) -> f64 {
+        let v = u + self.bias;
+        match self.mode {
+            SatMode::Warm | SatMode::Tape => v.tanh() - self.off - self.k * u,
+            SatMode::Crunch | SatMode::Fuzz => v.clamp(-1.0, 1.0) - v,
+            SatMode::Bitcrush => 0.0,
+        }
+    }
+
+    /// What the curve adds to `x` (at the input's level; 0 in the linear region).
+    #[inline]
+    fn process(&mut self, x: f32, x1: f32, p: &CoreParams) -> f32 {
+        if self.mode == SatMode::Bitcrush {
+            self.hold_phase += p.hold_inc;
+            if self.hold_phase >= 1.0 {
+                self.hold_phase -= 1.0;
+                let v = (x as f64 * p.drive).clamp(-1.0, 1.0) as f32;
+                self.held = ((v * p.levels).round() / p.levels) / p.drive as f32;
+            }
+            return self.held - x;
+        }
+        let u = x as f64 * p.drive;
+        let u1 = x1 as f64 * p.drive;
+        let (gu, s) = self.anti(u);
+        let du = u - u1;
+        let r = if du.abs() > 1e-6 { (gu - self.g1) / du } else { self.resid(0.5 * (u + u1)) };
+        self.g1 = gu;
+        self.w += (s - self.w) * p.w_c;
+        if (self.w - 1.0).abs() < 1e-6 {
+            self.w = 1.0;
+        }
+        let mut add = (r / (p.drive * self.k)) as f32 - (1.0 - self.w).max(0.0) * 0.5 * (x - x1);
+        match self.mode {
+            SatMode::Tape => {
+                // the harder you hit it, the darker it gets
+                let wet = x + add;
+                self.tape_lp = wet + (self.tape_lp - wet) * p.tape_c;
+                add = self.tape_lp - x;
+            }
+            SatMode::Warm | SatMode::Fuzz => {
+                // DC blocker: the biased curves are asymmetric
+                let dc = add - self.dc_x1 + p.dc_r * self.dc_y1;
+                self.dc_x1 = add;
+                self.dc_y1 = if dc.abs() < 1e-20 { 0.0 } else { dc };
+                add = dc;
+            }
+            _ => {}
+        }
+        add
+    }
+}
+
+/// Saturation with dry/wet, a post tone low-pass and gliding drive and mix. Mode changes
+/// crossfade over 10 ms.
+pub struct Saturator {
     sr: f32,
+    cur: SatCore,
+    /// the previous curve, faded out after a mode change
+    old: SatCore,
+    xf: f32,
+    xf_inc: f32,
+    drive: f64,
+    drive_t: f64,
+    mix: f32,
+    mix_t: f32,
+    glide: f32,
+    w_c: f32,
+    tape_c: f32,
+    tape_c_t: f32,
+    dc_r: f32,
+    levels: f32,
+    hold_inc: f32,
+    x1: f32,
+    tone: Svf,
+    tone_g: Glide<1>,
+    tone_want: bool,
+    tone_mix: f32,
+    fade: f32,
+    fresh: bool,
 }
 
 impl Saturator {
     pub fn new(sr: f32) -> Self {
+        let core = SatCore::new(SatMode::Warm);
         let mut s = Self {
-            mode: SatMode::Warm,
-            drive: 1.0,
-            mix: 1.0,
-            bias: 0.0,
-            tanh_bias: 0.0,
-            x1: 0.0,
-            f1: 0.0,
-            tape_lp: 0.0,
-            tape_c: 0.0,
-            dc_x1: 0.0,
-            dc_y1: 0.0,
             sr,
+            cur: core,
+            old: core,
+            xf: 1.0,
+            xf_inc: 1.0 / (0.010 * sr),
+            drive: 1.0,
+            drive_t: 1.0,
+            mix: 1.0,
+            mix_t: 1.0,
+            glide: (-1.0 / (0.015 * sr)).exp(),
+            w_c: 1.0 - (-1.0 / (0.002 * sr)).exp(),
+            tape_c: 0.0,
+            tape_c_t: 0.0,
+            dc_r: (-2.0 * std::f32::consts::PI * 4.0 / sr).exp(),
+            levels: 128.0,
+            hold_inc: 0.25,
+            x1: 0.0,
+            tone: Svf::default(),
+            tone_g: Glide::new(sr),
+            tone_want: false,
+            tone_mix: 0.0,
+            fade: 1.0 / (0.005 * sr),
+            fresh: true,
         };
         s.set_params(SatMode::Warm, 6.0, 1.0);
+        s.set_extra(8.0, 12_000.0, 20_000.0);
         s
     }
 
+    /// Curve, drive (dB) and dry/wet (0..1). Drive and mix glide; a new curve crossfades in.
     pub fn set_params(&mut self, mode: SatMode, drive_db: f32, mix: f32) {
-        if mode != self.mode {
-            self.x1 = 0.0;
-            self.f1 = 0.0;
+        self.drive_t = 10f64.powf(drive_db as f64 / 20.0);
+        self.mix_t = mix.clamp(0.0, 1.0);
+        if self.fresh {
+            self.drive = self.drive_t;
+            self.mix = self.mix_t;
         }
-        self.mode = mode;
-        self.drive = 10f64.powf(drive_db as f64 / 20.0);
-        self.mix = mix.clamp(0.0, 1.0);
-        self.bias = if mode == SatMode::Warm { 0.25 } else { 0.0 };
-        self.tanh_bias = self.bias.tanh();
+        if mode != self.cur.mode {
+            let mut c = SatCore::new(mode);
+            // the new curve starts at the last input: no divided-difference spike
+            c.g1 = c.anti(self.x1 as f64 * self.drive).0;
+            c.w = self.cur.w;
+            c.tape_lp = self.x1;
+            self.old = self.cur;
+            self.cur = c;
+            self.xf = if self.fresh { 1.0 } else { 0.0 };
+        }
         // tape: the harder you hit it, the darker it gets
         let cutoff = (17_000.0 - drive_db * 250.0).clamp(7_000.0, 18_000.0).min(self.sr * 0.45);
-        self.tape_c = (-2.0 * std::f32::consts::PI * cutoff / self.sr).exp();
+        self.tape_c_t = (-2.0 * std::f32::consts::PI * cutoff / self.sr).exp();
+        if self.fresh {
+            self.tape_c = self.tape_c_t;
+        }
+    }
+
+    /// Bit depth (4..16, fractional values glide smoothly) and sample-and-hold rate
+    /// (2..24 kHz) of the Bitcrush curve, and the tone low-pass after every curve
+    /// (2..20 kHz, 20 kHz = off; glides).
+    pub fn set_extra(&mut self, bits: f32, rate_hz: f32, tone_hz: f32) {
+        self.levels = 2f32.powf(bits.clamp(4.0, 16.0) - 1.0);
+        self.hold_inc = (rate_hz.clamp(2_000.0, 24_000.0) / self.sr).min(1.0);
+        let t = [tone_hz.clamp(2_000.0, 20_000.0).log2()];
+        if self.fresh {
+            self.tone_g.snap(t);
+            self.update_tone();
+            self.tone_mix = if self.tone_want { 1.0 } else { 0.0 };
+        } else if t != self.tone_g.target {
+            self.tone_g.set_target(t);
+        }
+    }
+
+    fn update_tone(&mut self) {
+        let hz = self.tone_g.cur[0].exp2();
+        self.tone_want = hz < 19_500.0 && hz < 0.45 * self.sr;
+        if self.tone_want {
+            self.tone.set(self.sr, hz);
+        }
     }
 
     pub fn reset(&mut self) {
         self.x1 = 0.0;
-        self.f1 = self.antideriv(0.0);
-        self.tape_lp = 0.0;
-        self.dc_x1 = 0.0;
-        self.dc_y1 = 0.0;
-    }
-
-    #[inline]
-    fn shape(&self, x: f64) -> f64 {
-        match self.mode {
-            SatMode::Warm => (x + self.bias).tanh() - self.tanh_bias,
-            SatMode::Tape => x.tanh(),
-            SatMode::Crunch => x.clamp(-1.0, 1.0),
-        }
-    }
-
-    #[inline]
-    fn antideriv(&self, x: f64) -> f64 {
-        match self.mode {
-            SatMode::Warm => log_cosh(x + self.bias) - x * self.tanh_bias,
-            SatMode::Tape => log_cosh(x),
-            SatMode::Crunch => {
-                if x.abs() <= 1.0 {
-                    0.5 * x * x
-                } else {
-                    x.abs() - 0.5
-                }
-            }
-        }
-    }
-
-    /// Slope at zero, used to keep small signals at unity gain.
-    #[inline]
-    fn small_signal_gain(&self) -> f64 {
-        match self.mode {
-            SatMode::Warm => 1.0 - self.tanh_bias * self.tanh_bias,
-            _ => 1.0,
-        }
+        self.cur = SatCore::new(self.cur.mode);
+        self.old = self.cur;
+        self.xf = 1.0;
+        self.drive = self.drive_t;
+        self.mix = self.mix_t;
+        self.tape_c = self.tape_c_t;
+        let t = self.tone_g.target;
+        self.tone_g.snap(t);
+        self.update_tone();
+        self.tone.reset_to(0.0);
+        self.tone_mix = if self.tone_want { 1.0 } else { 0.0 };
+        self.fresh = true;
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let u = x as f64 * self.drive;
-        let fu = self.antideriv(u);
-        let d = u - self.x1;
-        let y = if d.abs() > 1e-6 {
-            (fu - self.f1) / d
-        } else {
-            self.shape(0.5 * (u + self.x1))
-        };
-        self.x1 = u;
-        self.f1 = fu;
-        let mut y = (y / (self.drive * self.small_signal_gain())) as f32;
-        if self.mode == SatMode::Tape {
-            self.tape_lp = y + (self.tape_lp - y) * self.tape_c;
-            y = self.tape_lp;
+        self.fresh = false;
+        if self.drive != self.drive_t {
+            self.drive = self.drive_t + (self.drive - self.drive_t) * self.glide as f64;
+            if (self.drive - self.drive_t).abs() < 1e-5 * self.drive_t {
+                self.drive = self.drive_t;
+            }
+            // the antiderivative of the last input moves to the new drive's scale (a stale one
+            // would break the divided difference: crackle)
+            let u1 = self.x1 as f64 * self.drive;
+            self.cur.g1 = self.cur.anti(u1).0;
+            if self.xf < 1.0 {
+                self.old.g1 = self.old.anti(u1).0;
+            }
         }
-        // DC blocker (the warm mode is asymmetric)
-        let dc = y - self.dc_x1 + 0.9995 * self.dc_y1;
-        self.dc_x1 = y;
-        self.dc_y1 = dc;
-        x + (dc - x) * self.mix
+        if self.mix != self.mix_t {
+            self.mix = self.mix_t + (self.mix - self.mix_t) * self.glide;
+            if (self.mix - self.mix_t).abs() < 1e-5 {
+                self.mix = self.mix_t;
+            }
+        }
+        if self.tape_c != self.tape_c_t {
+            // a one-pole's output steps when its coefficient does: glide it with the drive
+            self.tape_c = self.tape_c_t + (self.tape_c - self.tape_c_t) * self.glide;
+            if (self.tape_c - self.tape_c_t).abs() < 1e-6 {
+                self.tape_c = self.tape_c_t;
+            }
+        }
+        let p = CoreParams {
+            drive: self.drive,
+            w_c: self.w_c,
+            tape_c: self.tape_c,
+            dc_r: self.dc_r,
+            levels: self.levels,
+            hold_inc: self.hold_inc,
+        };
+        let mut add = self.cur.process(x, self.x1, &p);
+        if self.xf < 1.0 {
+            let before = self.old.process(x, self.x1, &p);
+            add = before + (add - before) * self.xf;
+            self.xf = (self.xf + self.xf_inc).min(1.0);
+        }
+        self.x1 = x;
+        let mut wet = x + add;
+        if self.tone_g.advance() {
+            self.update_tone();
+        }
+        if self.tone_want || self.tone_mix > 0.0 {
+            if self.tone_mix <= 0.0 {
+                self.tone.reset_to(wet);
+            }
+            let lp = self.tone.lowpass(wet);
+            self.tone_mix = if self.tone_want { (self.tone_mix + self.fade).min(1.0) } else { (self.tone_mix - self.fade).max(0.0) };
+            wet = if self.tone_mix >= 1.0 { lp } else { wet + (lp - wet) * self.tone_mix };
+        }
+        x + (wet - x) * self.mix
     }
 }
 
@@ -444,22 +1028,271 @@ mod tests {
 
     #[test]
     fn saturator_small_signal_is_near_unity() {
-        for mode in [SatMode::Warm, SatMode::Tape, SatMode::Crunch] {
+        for mode in [SatMode::Warm, SatMode::Tape, SatMode::Crunch, SatMode::Fuzz] {
             let mut s = Saturator::new(48000.0);
             s.set_params(mode, 6.0, 1.0);
             let mut err: f32 = 0.0;
-            let mut prev_in = 0.0;
             for i in 0..48000 {
                 let x = 0.001 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48000.0).sin();
                 let y = s.process(x);
-                if i > 4800 {
-                    // ADAA adds half a sample of delay, compare against the midpoint
-                    err = err.max((y - 0.5 * (x + prev_in)).abs());
+                // no half-sample averaging any more: compare against the input itself; the
+                // clippers are exactly linear below their knee, so they pass it bit-exact
+                if matches!(mode, SatMode::Crunch | SatMode::Fuzz) {
+                    assert_eq!(y, x, "{mode:?} sample {i}");
+                } else if i > 4800 {
+                    err = err.max((y - x).abs());
                 }
-                prev_in = x;
             }
-            assert!(err < 0.0002, "{mode:?} small-signal error {err}");
+            assert!(err < 1e-5, "{mode:?} small-signal error {err}");
         }
+    }
+
+    /// Largest second difference: steps and kinks (clicks) stand out against smooth signals.
+    fn max_d2(y: &[f32]) -> f32 {
+        y.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    fn db(r: f32) -> f32 {
+        20.0 * r.log10()
+    }
+
+    #[test]
+    fn saturator_keeps_the_air() {
+        // plain ADAA averaged neighbouring samples: -3 dB at 12 kHz, also on quiet signals
+        let sr = 48000.0;
+        let x = sine(sr, 12000.0, 0.01, 65536);
+        let ref_amp = tones(sr, &x, &[12000.0])[0];
+        for mode in [SatMode::Warm, SatMode::Crunch, SatMode::Fuzz] {
+            for mix in [1.0, 0.5] {
+                let mut s = Saturator::new(sr);
+                s.set_params(mode, 6.0, mix);
+                let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+                let g = db(tones(sr, &y, &[12000.0])[0] / ref_amp);
+                assert!(g.abs() < 0.1, "{mode:?} mix {mix}: 12 kHz at {g:.2} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn heavy_drive_does_not_leak_unclipped_treble() {
+        // the plain residual form would let the input's treble pass a hard clip at -5 dB
+        let sr = 48000.0;
+        let x: Vec<f32> = (0..65536)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.5 * (std::f32::consts::TAU * 200.0 * t).sin() + 0.02 * (std::f32::consts::TAU * 9100.0 * t).sin()
+            })
+            .collect();
+        for mode in [SatMode::Warm, SatMode::Crunch, SatMode::Fuzz] {
+            let mut s = Saturator::new(sr);
+            s.set_params(mode, 30.0, 1.0);
+            let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+            let leak = db(tones(sr, &y, &[9100.0])[0] / 0.02);
+            assert!(leak < -15.0, "{mode:?}: 9.1 kHz at {leak:.1} dB");
+        }
+    }
+
+    #[test]
+    fn mode_switches_do_not_spike() {
+        // switching to warm used to start the divided difference from F = 0: about +18 dBFS
+        let sr = 48000.0;
+        for amp in [0.001f32, 0.3] {
+            let mut s = Saturator::new(sr);
+            s.set_params(SatMode::Tape, 6.0, 1.0);
+            let mut worst = 0.0f32;
+            for i in 0..96000 {
+                if i % 4800 == 2400 {
+                    s.set_params(SatMode::from_index((i / 4800 + 1) % 5), 6.0, 1.0);
+                }
+                let x = amp * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin();
+                let y = s.process(x);
+                worst = worst.max((y - x).abs());
+            }
+            // bit crushing a 0.001 sine may round it to silence; anything above is a spike
+            assert!(worst < amp + 0.01, "amp {amp}: worst deviation {worst}");
+        }
+    }
+
+    #[test]
+    fn drive_and_mix_jumps_glide_without_clicks() {
+        // a jump used to switch at once (a step of up to 0.24 here, plus ADAA crackle); gliding,
+        // the transition is no rougher than the settings on either side of it
+        let sr = 48000.0;
+        let x = sine(sr, 220.0, 0.3, 48000);
+        for mode in [SatMode::Warm, SatMode::Tape, SatMode::Crunch, SatMode::Fuzz] {
+            for (from, to) in [((0.0, 1.0), (24.0, 1.0)), ((12.0, 1.0), (12.0, 0.3))] {
+                let mut s = Saturator::new(sr);
+                s.set_params(mode, from.0, from.1);
+                let mut y = Vec::with_capacity(x.len());
+                for (i, &v) in x.iter().enumerate() {
+                    if i == 12000 {
+                        s.set_params(mode, to.0, to.1);
+                    }
+                    y.push(s.process(v));
+                }
+                let steady = max_d2(&y[1000..12000]).max(max_d2(&y[36000..]));
+                let worst = max_d2(&y[1000..]);
+                assert!(worst < 1.2 * steady, "{mode:?} {from:?} -> {to:?}: {worst} vs steady {steady}");
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_makes_odd_and_even_harmonics() {
+        let sr = 48000.0;
+        let x = sine(sr, 1000.0, 0.3, 65536);
+        let mut s = Saturator::new(sr);
+        s.set_params(SatMode::Fuzz, 18.0, 1.0);
+        let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+        let m = tones(sr, &y, &[1000.0, 2000.0, 3000.0]);
+        let (h2, h3) = (db(m[1] / m[0]), db(m[2] / m[0]));
+        assert!(h2 > -20.0 && h3 > -20.0, "h2 {h2:.1} dB, h3 {h3:.1} dB");
+        let pk = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(pk < 0.3, "peak {pk}");
+    }
+
+    #[test]
+    fn bitcrush_holds_and_quantises() {
+        let sr = 48000.0;
+        let mut s = Saturator::new(sr);
+        s.set_params(SatMode::Bitcrush, 0.0, 1.0);
+        s.set_extra(8.0, 8000.0, 20_000.0);
+        let x = sine(sr, 440.0, 0.5, 48000);
+        let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+        // 8 bits: a grid of 1/128 (full scale = 1)
+        for v in &y[100..] {
+            let q = v * 128.0;
+            assert!((q - q.round()).abs() < 0.01, "{v} is off the grid");
+        }
+        // 8 kHz sample-and-hold at 48 kHz: every value is held for about 6 samples
+        let mut runs = Vec::new();
+        let mut len = 1;
+        for w in y[100..].windows(2) {
+            if (w[0] - w[1]).abs() < 1e-6 {
+                len += 1;
+            } else {
+                runs.push(len);
+                len = 1;
+            }
+        }
+        assert!(runs.len() > 5000, "only {} changes", runs.len());
+        assert!(runs[1..].iter().all(|&r| r >= 5), "a value was held for less than 5 samples");
+    }
+
+    #[test]
+    fn tone_low_pass_darkens_every_curve() {
+        let sr = 48000.0;
+        let x: Vec<f32> = (0..65536)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.1 * ((std::f32::consts::TAU * 300.0 * t).sin() + (std::f32::consts::TAU * 10000.0 * t).sin())
+            })
+            .collect();
+        for mode in [SatMode::Warm, SatMode::Crunch, SatMode::Bitcrush] {
+            let mut s = Saturator::new(sr);
+            s.set_params(mode, 0.0, 1.0);
+            s.set_extra(16.0, 24_000.0, 3000.0);
+            let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+            let m = tones(sr, &y, &[300.0, 10000.0]);
+            assert!(db(m[0] / 0.1).abs() < 0.5 && db(m[1] / 0.1) < -15.0, "{mode:?}: {m:?}");
+        }
+    }
+
+    #[test]
+    fn eq_jumps_glide_without_clicks() {
+        let sr = 48000.0;
+        let x = sine(sr, 1000.0, 0.2, 48000);
+        let check = |y: &[f32], what: &str| {
+            let steady = max_d2(&y[1000..12000]).max(max_d2(&y[36000..]));
+            let worst = max_d2(&y[1000..]);
+            assert!(worst < 1.2 * steady, "{what}: {worst} vs steady {steady}");
+        };
+        // tone: shelves, presence and Q all jump at once
+        let a = ToneSettings { low_hz: 150.0, low_db: 0.0, pres_hz: 2000.0, pres_db: 0.0, pres_q: 0.9, air_hz: 12000.0, air_db: 0.0, analog: 0.0 };
+        let b = ToneSettings { low_hz: 400.0, low_db: 9.0, pres_hz: 1000.0, pres_db: 12.0, pres_q: 2.0, air_hz: 6000.0, air_db: 9.0, analog: 0.5 };
+        let mut t = ToneEq::new(sr);
+        t.set(a);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if i == 12000 {
+                    t.set(b);
+                }
+                t.process(v)
+            })
+            .collect();
+        check(&y, "tone");
+        // clean-up EQ: low cut, bells and the low-pass (switched in from 20 kHz)
+        let a = CleanEqSettings {
+            hpf_hz: 80.0,
+            hpf_24db: true,
+            lpf_hz: 20000.0,
+            mud_hz: 300.0,
+            mud_db: 0.0,
+            mud_q: 1.0,
+            mid_hz: 2500.0,
+            mid_db: 0.0,
+            mid_q: 1.0,
+            analog: 0.0,
+        };
+        let b = CleanEqSettings { hpf_hz: 400.0, lpf_hz: 5000.0, mud_hz: 600.0, mud_db: -9.0, mid_hz: 1000.0, mid_db: 6.0, mid_q: 2.0, analog: 1.0, ..a };
+        let mut e = CleanEq::new(sr);
+        e.set(a);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if i == 12000 {
+                    e.set(b);
+                }
+                e.process(v)
+            })
+            .collect();
+        check(&y, "clean");
+    }
+
+    #[test]
+    fn quiet_boosts_get_fewer_harmonics() {
+        // breaths and room noise should not be excited like the singing: 30 dB less level now
+        // gives about 20 dB less 2nd harmonic relative to the tone (it used to be 9 dB)
+        let sr = 48000.0;
+        let rel_h2 = |amp: f32| {
+            let mut t = ToneEq::new(sr);
+            t.set(tone_settings(1.0));
+            let y: Vec<f32> = sine(sr, 3000.0, amp, 65536).iter().map(|&v| t.process(v)).collect();
+            let m = tones(sr, &y, &[3000.0, 6000.0]);
+            db(m[1] / m[0])
+        };
+        let (loud, quiet) = (rel_h2(0.1), rel_h2(0.1 * 10f32.powf(-1.5)));
+        assert!(loud - quiet > 15.0, "loud {loud:.1} dB, quiet {quiet:.1} dB");
+    }
+
+    #[test]
+    fn high_band_harmonics_do_not_fold_back() {
+        // a presence boost at 6 kHz on a 13 kHz tone: its 3rd harmonic (39 kHz) folded back to
+        // 9 kHz at about -30 dB, the 2nd (26 kHz) to 22 kHz
+        let sr = 48000.0;
+        let mut t = ToneEq::new(sr);
+        t.set(ToneSettings { pres_hz: 6000.0, pres_db: 6.0, ..tone_settings(1.0) });
+        let y: Vec<f32> = sine(sr, 13000.0, 0.1, 65536).iter().map(|&v| t.process(v)).collect();
+        let m = tones(sr, &y, &[13000.0, 9000.0, 22000.0]);
+        let (a3, a2) = (db(m[1] / m[0]), db(m[2] / m[0]));
+        assert!(a3 < -60.0 && a2 < -25.0, "folded 3rd {a3:.1} dB, folded 2nd {a2:.1} dB");
+    }
+
+    #[test]
+    fn de_essing_ducks_the_air_exciter() {
+        let sr = 48000.0;
+        let run = |duck_db: f32| {
+            let mut t = ToneEq::new(sr);
+            t.set(ToneSettings { pres_db: 0.0, air_hz: 12000.0, air_db: 6.0, ..tone_settings(1.0) });
+            t.set_air_duck(duck_db);
+            let y: Vec<f32> = sine(sr, 7000.0, 0.1, 65536).iter().map(|&v| t.process(v)).collect();
+            tones(sr, &y, &[14000.0])[0]
+        };
+        let d = db(run(-6.0) / run(0.0));
+        assert!((d + 12.0).abs() < 0.5, "air harmonics ducked by {d:.1} dB");
     }
 
     #[test]

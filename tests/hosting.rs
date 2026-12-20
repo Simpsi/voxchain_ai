@@ -1,7 +1,15 @@
 //! Hosts a real VST3 plugin (VoxChain's own Linux build) through the slot code.
-//! Run with: VOXCHAIN_TEST_VST3=/path/to/Some.vst3 cargo test --release --test hosting -- --nocapture
+//!
+//! The tests need a VoxChain bundle and are skipped (ignored) without one. Build it with the
+//! test hooks (the sidechain test needs them), then run the ignored tests:
+//!
+//!   cargo build --release --lib --features test-hooks
+//!   mkdir -p /tmp/vc/VoxChain.vst3/Contents/x86_64-linux
+//!   cp target/release/libvoxchain.so /tmp/vc/VoxChain.vst3/Contents/x86_64-linux/VoxChain.so
+//!   VOXCHAIN_TEST_VST3=/tmp/vc/VoxChain.vst3 cargo test --release --test hosting -- --ignored --nocapture
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use vst3::Steinberg::Vst::*;
@@ -9,30 +17,36 @@ use voxchain::host::com::read_wstr;
 use voxchain::host::plugin::{Instance, Processor, Transport};
 use voxchain::host::{HostSlots, SlotPos};
 
-fn bundle() -> Option<PathBuf> {
-    std::env::var_os("VOXCHAIN_TEST_VST3").map(PathBuf::from)
+const NEEDS_BUNDLE: &str = "VOXCHAIN_TEST_VST3 must point to a VoxChain .vst3 bundle (see the top of tests/hosting.rs)";
+
+/// Test hook the plugin reads when its object is created (only in builds with `--features
+/// test-hooks`): the sidechain is mixed into the output.
+const BEAT_THRU: &str = "VOXCHAIN_TEST_BEAT_THRU";
+
+fn bundle() -> PathBuf {
+    PathBuf::from(std::env::var_os("VOXCHAIN_TEST_VST3").expect(NEEDS_BUNDLE))
 }
 
 fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
 }
 
-fn transport() -> Transport {
-    Transport { sample_rate: 48000.0, tempo: 120.0, playing: true, pos_samples: Some(0), ..Default::default() }
+fn transport(sr: f64) -> Transport {
+    Transport { sample_rate: sr, tempo: 120.0, playing: true, pos_samples: Some(0), ..Default::default() }
 }
 
-/// Runs `secs` of a 440 Hz sine (-12 dBFS peak) through `p`, returns the output (left).
-fn run(p: &mut Processor, secs: f32, phase: &mut f64) -> Vec<f32> {
-    let n = (48000.0 * secs) as usize;
+/// Runs `secs` of a 440 Hz sine (-12 dBFS peak) at `sr` through `p`, returns the output (left).
+fn run_at(p: &mut Processor, sr: f64, secs: f64, phase: &mut f64) -> Vec<f32> {
+    let n = (sr * secs) as usize;
     let mut out = Vec::with_capacity(n);
-    let t = transport();
+    let t = transport(sr);
     let mut pos = 0;
     while pos < n {
         let len = 64.min(n - pos);
         let mut l = [0.0f32; 64];
         let mut r = [0.0f32; 64];
         for k in 0..len {
-            let v = 0.25 * (2.0 * std::f64::consts::PI * 440.0 * *phase / 48000.0).sin() as f32;
+            let v = 0.25 * (2.0 * std::f64::consts::PI * 440.0 * *phase / sr).sin() as f32;
             *phase += 1.0;
             l[k] = v;
             r[k] = v;
@@ -42,6 +56,11 @@ fn run(p: &mut Processor, secs: f32, phase: &mut f64) -> Vec<f32> {
         pos += len;
     }
     out
+}
+
+/// [`run_at`] at 48 kHz.
+fn run(p: &mut Processor, secs: f32, phase: &mut f64) -> Vec<f32> {
+    run_at(p, 48000.0, secs as f64, phase)
 }
 
 fn find_param(inst: &Instance, title: &str) -> Option<u32> {
@@ -58,11 +77,9 @@ fn find_param(inst: &Instance, title: &str) -> Option<u32> {
 }
 
 #[test]
+#[ignore = "needs VOXCHAIN_TEST_VST3"]
 fn host_a_real_vst3() {
-    let Some(path) = bundle() else {
-        eprintln!("VOXCHAIN_TEST_VST3 not set, skipping");
-        return;
-    };
+    let path = bundle();
 
     // ---- instance, buses, processing
     let inst = Arc::new(Instance::create(&path, None, None).expect("create"));
@@ -110,7 +127,7 @@ fn host_a_real_vst3() {
     slots.configure(48000.0);
     let name = slots.load(2, &path, None, SlotPos::Post).expect("slot load");
     assert!(slots.active_at(SlotPos::Post) && !slots.active_at(SlotPos::Pre));
-    let t = transport();
+    let t = transport(48000.0);
     let mut l = vec![0.1f32; 64];
     let mut r = vec![0.1f32; 64];
     for _ in 0..50 {
@@ -142,20 +159,35 @@ fn host_a_real_vst3() {
 /// The beat on VoxChain's sidechain bus reaches the plugin through the VST3 interface, and a host
 /// that passes the main input alone gets no beat (and no read past its bus array).
 #[test]
+#[ignore = "needs VOXCHAIN_TEST_VST3"]
 fn sidechain_reaches_voxchain() {
-    let Some(path) = bundle() else {
-        eprintln!("VOXCHAIN_TEST_VST3 not set, skipping");
+    // The plugin reads the hook variable when its object is created. Setting it here with
+    // set_var would race with the other tests, which load plugins (and read the environment) in
+    // parallel threads, so the check runs in a child process that has the variable from the start.
+    if std::env::var_os(BEAT_THRU).is_some() {
+        sidechain_check();
         return;
-    };
-    // read when the plugin object is created: the sidechain is mixed into the output
-    std::env::set_var("VOXCHAIN_TEST_BEAT_THRU", "1");
+    }
+    let exe = std::env::current_exe().expect("path of the test binary");
+    let out = std::process::Command::new(exe)
+        .args(["sidechain_reaches_voxchain", "--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
+        .env(BEAT_THRU, "1")
+        .output()
+        .expect("start the test binary again");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "sidechain check failed (child process):\n{stdout}");
+    assert!(stdout.contains("1 passed"), "the child process did not run the sidechain check:\n{stdout}");
+}
+
+fn sidechain_check() {
+    let path = bundle();
     let inst = Arc::new(Instance::create(&path, None, None).expect("create"));
-    std::env::remove_var("VOXCHAIN_TEST_BEAT_THRU");
     eprintln!("buses: in {:?} out {:?}", inst.in_buses, inst.out_buses);
     assert_eq!(inst.in_buses, vec![2, 2], "vocal + beat sidechain");
     inst.activate(48000.0, 64).expect("activate");
     let mut p = Processor::new(inst.clone(), 64);
-    let t = transport();
+    let t = transport(48000.0);
 
     // silent vocal, 100 Hz beat at -12 dBFS peak on the sidechain
     let run_beat = |p: &mut Processor, blocks: usize| -> f32 {
@@ -173,10 +205,61 @@ fn sidechain_reaches_voxchain() {
     };
     let with_beat = run_beat(&mut p, 400);
     eprintln!("sidechain passed: output rms {with_beat:.4} (beat rms 0.1768)");
-    assert!(with_beat > 0.1, "the beat should arrive in VoxChain");
+    assert!(
+        with_beat > 0.1,
+        "the beat should arrive in VoxChain (was the bundle built with --features test-hooks?)"
+    );
 
     p.set_main_input_only(true);
     let without = run_beat(&mut p, 400);
     eprintln!("main input only: output rms {without:.5}");
     assert!(without < 0.01, "no sidechain bus, no beat");
+}
+
+/// A host that changes the sample rate deactivates the plugin, calls setupProcessing with the new
+/// rate and activates it again; VoxChain must rebuild its DSP for the new rate.
+#[test]
+#[ignore = "needs VOXCHAIN_TEST_VST3"]
+fn reactivate_at_96k() {
+    let inst = Arc::new(Instance::create(&bundle(), None, None).expect("create"));
+    inst.activate(48000.0, 64).expect("activate at 48 kHz");
+    let mut p = Processor::new(inst.clone(), 64);
+    let mut phase = 0.0;
+    let at48 = rms(&run_at(&mut p, 48000.0, 0.5, &mut phase)[12000..]);
+    let lat48 = inst.latency();
+
+    inst.activate(96000.0, 64).expect("activate again at 96 kHz");
+    assert!(inst.is_active());
+    let mut phase = 0.0;
+    let at96 = rms(&run_at(&mut p, 96000.0, 0.5, &mut phase)[24000..]);
+    let lat96 = inst.latency();
+    eprintln!("48 kHz: rms {at48:.4}, latency {lat48} · 96 kHz: rms {at96:.4}, latency {lat96}");
+    assert!(at96 > 0.08 && at96 < 0.3, "signal should pass after re-activation, rms {at96:.4}");
+    assert!((20.0 * (at96 / at48).log10()).abs() < 1.0, "same level at 96 kHz");
+    // the latency is a time (limiter look-ahead), so it doubles in samples
+    assert!(lat96.abs_diff(2 * lat48) <= 2, "latency {lat48} at 48 kHz, {lat96} at 96 kHz");
+}
+
+/// Switching Tune on (a parameter change from the host) adds Tune's look-ahead of about 46 ms to
+/// the reported latency, and the host is told through restartComponent(kLatencyChanged).
+#[test]
+#[ignore = "needs VOXCHAIN_TEST_VST3"]
+fn tune_on_raises_latency() {
+    let sr = 48000.0;
+    let inst = Arc::new(Instance::create(&bundle(), None, None).expect("create"));
+    inst.activate(sr, 64).expect("activate");
+    let mut p = Processor::new(inst.clone(), 64);
+    let mut phase = 0.0;
+    run_at(&mut p, sr, 0.2, &mut phase);
+    let off = inst.latency();
+
+    let id = find_param(&inst, "Tune On").expect("Tune On param");
+    inst.edits.push(id, 1.0);
+    // the host hears of a new latency only after it held for 0.2 s (LatencyGate)
+    run_at(&mut p, sr, 0.5, &mut phase);
+    let on = inst.latency();
+    let added = on as f64 - off as f64;
+    eprintln!("latency tune off {off}, tune on {on} (+{added}, expected about {:.0})", 0.046 * sr);
+    assert!((added - 0.046 * sr).abs() < 0.005 * sr, "tune should add about 46 ms, added {added} samples");
+    assert_eq!(p.latency.load(Ordering::Relaxed), on, "the host should have been told about the new latency");
 }

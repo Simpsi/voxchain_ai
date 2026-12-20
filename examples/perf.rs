@@ -212,7 +212,30 @@ fn main() {
         let mut s = base();
         s.comp2.enabled = true;
         cases.push(("comp2 opto", s));
-        for (name, m) in [("sat warm", SatType::Warm), ("sat tape", SatType::Tape), ("sat crunch", SatType::Crunch)] {
+        let mut s = base();
+        s.tune.enabled = true;
+        s.tune.retune_ms = 0.0;
+        s.tune.rec = true;
+        cases.push(("tune REC", s));
+        // the stack takes its pitch from Tune: compare with "tune"
+        let mut s = base();
+        s.tune.enabled = true;
+        s.tune.retune_ms = 0.0;
+        s.stack.enabled = true;
+        s.stack.level1_pct = 60.0;
+        s.stack.level2_pct = 60.0;
+        cases.push(("tune+stack 2 layers", s));
+        let mut s = base();
+        s.level.enabled = true;
+        s.level.beat_follow_pct = 50.0;
+        cases.push(("auto-level", s));
+        for (name, m) in [
+            ("sat warm", SatType::Warm),
+            ("sat tape", SatType::Tape),
+            ("sat crunch", SatType::Crunch),
+            ("sat fuzz", SatType::Fuzz),
+            ("sat bitcrush", SatType::Bitcrush),
+        ] {
             let mut s = base();
             s.saturation.enabled = true;
             s.saturation.mode = m;
@@ -302,6 +325,46 @@ fn main() {
     let a_start = ALLOCS.load(Ordering::Relaxed);
     TRACK.store(false, Ordering::Relaxed);
     println!("analysis_start():  allocs {a_start}");
+
+    // end of an analysis on the audio thread: 5 s of voice and beat with the analysis running
+    // (as process() does it: analysis_tick() once per block), then analysis_stop(), which is what
+    // the "Stop" button or the automatic end after 30 s triggers (key, statistics, beat and fit
+    // results are computed right there, inside one audio block)
+    {
+        let sr = 48000.0;
+        let s = all_on();
+        let mut dsp = VoxDsp::new(sr);
+        dsp.set(&s, 140.0);
+        let mut voice = Voice::new(sr);
+        let mut beat = Beat { t: 0, sr, rng: 7 };
+        TRACK.store(true, Ordering::Relaxed);
+        ALLOCS.store(0, Ordering::Relaxed);
+        dsp.analysis_start(0.0, 0.0);
+        let mut worst_block = 0.0f64;
+        for _ in 0..(5.0 * sr) as usize / BLOCK {
+            let t0 = Instant::now();
+            dsp.set(&s, 140.0);
+            for _ in 0..BLOCK {
+                let x = voice.next();
+                let b = beat.next();
+                dsp.process(x, x, (b, b));
+            }
+            dsp.update_meters();
+            dsp.analysis_tick();
+            worst_block = worst_block.max(t0.elapsed().as_secs_f64() * 1e6);
+        }
+        let running = ALLOCS.load(Ordering::Relaxed);
+        ALLOCS.store(0, Ordering::Relaxed);
+        let t0 = Instant::now();
+        dsp.analysis_stop();
+        let stop_us = t0.elapsed().as_secs_f64() * 1e6;
+        let at_stop = ALLOCS.load(Ordering::Relaxed);
+        TRACK.store(false, Ordering::Relaxed);
+        assert!(!dsp.analysis_active(), "analysis should have stopped");
+        println!(
+            "analysis start->stop: 5 s running: allocs {running}, slowest block {worst_block:.0} µs · analysis_stop(): {stop_us:.0} µs, allocs {at_stop}"
+        );
+    }
 
     // live spectrum: what the audio thread pays per block while the editor is open
     let scope = voxchain::spectrum::Scope::default();
