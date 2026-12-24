@@ -834,7 +834,7 @@ impl VoxGui {
     /// Stops waiting for Claude. The request itself can't be taken back; its answer lands in
     /// the old job, which nothing reads any more, so it can't overwrite later changes.
     fn cancel_job(&mut self) {
-        self.job = AiJob::default();
+        self.job.abort();
         self.set_status("Abgebrochen", StatusKind::Info);
     }
 
@@ -1051,17 +1051,21 @@ impl VoxGui {
             (ai.explanation.clone(), ai.external.clone())
         };
         let spec = ChainSpec { name: name.to_string(), explanation, external_plugins: external, settings: self.live_settings() };
-        let slots = if with_slots { self.params.slots.0.snapshot() } else { Vec::new() };
-        match user_presets::save(&spec, slots) {
+        if with_slots {
+            // the plugins are asked for their state after this frame, then the preset is
+            // written; the result comes back through poll_slots()
+            let Some(dir) = user_presets::dir() else {
+                self.set_status(user_presets::NO_PRESET_DIR, StatusKind::Err);
+                return false;
+            };
+            self.set_status(format!("„{}“ wird gespeichert …", spec.name), StatusKind::Info);
+            self.params.slots.0.post(SlotJob::SavePreset { spec: Box::new(spec), dir });
+            return true;
+        }
+        match user_presets::save(&spec, Vec::new()) {
             Ok(_) => {
-                self.params.ai.write().chain_name = spec.name.clone();
-                // the saved state is the new reference for the "modified" mark
-                if self.applied.is_none() || self.settled().is_some() {
-                    let p = self.params.settings();
-                    self.applied = Some(Applied { target: p, before: p, tick: 0, settled: Cell::new(Some(p)), base: None });
-                }
-                self.user_presets = user_presets::list();
                 self.set_status(format!("✔ Preset „{}“ gespeichert", spec.name), StatusKind::Ok);
+                self.preset_saved(spec.name);
                 true
             }
             Err(e) => {
@@ -1069,6 +1073,17 @@ impl VoxGui {
                 false
             }
         }
+    }
+
+    /// The live state is now the preset `name` on disk.
+    fn preset_saved(&mut self, name: String) {
+        self.params.ai.write().chain_name = name;
+        // the saved state is the new reference for the "modified" mark
+        if self.applied.is_none() || self.settled().is_some() {
+            let p = self.params.settings();
+            self.applied = Some(Applied { target: p, before: p, tick: 0, settled: Cell::new(Some(p)), base: None });
+        }
+        self.user_presets = user_presets::list();
     }
 
     fn generate(&mut self, prompt: String) {
@@ -1755,7 +1770,7 @@ impl VoxGui {
             _ => None,
         };
         if let Some(started) = started {
-            if button(ui, "Abbrechen", Btn::Chip, true, 0.0).on_hover_text("Nicht mehr auf Claudes Antwort warten").clicked() {
+            if button(ui, "Abbrechen", Btn::Chip, true, 0.0).on_hover_text("Stoppt die Anfrage an Claude").clicked() {
                 self.cancel_job();
                 return;
             }
@@ -2126,6 +2141,9 @@ impl VoxGui {
         slots.run_deferred();
         for n in slots.take_notices() {
             self.set_status(n.text, if n.ok { StatusKind::Ok } else { StatusKind::Err });
+            if let Some(name) = n.saved_preset {
+                self.preset_saved(name);
+            }
         }
     }
 
@@ -3284,6 +3302,8 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.ds_freq, "Freq");
             kn!(p.ds_thresh, "Threshold");
             kn!(p.ds_range, "Range");
+            bool_cell(ui, setter, &p.ds_relative, "Folgt Stimme")
+                .on_hover_text("Der Threshold folgt der Lautstärke deiner Stimme: Leise Zischlaute werden genauso erwischt wie laute.");
         }
         Module::Fet => {
             kn!(p.c1_thresh, "Threshold");
@@ -3374,7 +3394,8 @@ fn detail_width(m: Module) -> f32 {
         Module::Gate => row(6.0, &[]),
         Module::Tune => row(3.0, &[64.0, 128.0]),
         Module::Eq => row(6.0, &[]),
-        Module::DeEss | Module::Limiter => row(3.0, &[]),
+        Module::DeEss => row(3.0, &[76.0]),
+        Module::Limiter => row(3.0, &[]),
         Module::Fet | Module::Opto => row(6.0, &[]),
         Module::Sat => row(5.0, &[104.0]),
         Module::Tone => row(8.0, &[]),

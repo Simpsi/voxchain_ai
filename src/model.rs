@@ -219,6 +219,8 @@ pub struct DeEssS {
     pub freq_hz: f32,
     pub threshold_db: f32,
     pub range_db: f32,
+    /// the threshold follows the level of the voice (off: absolute dBFS, as up to 1.4)
+    pub relative: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -707,6 +709,7 @@ impl Default for Settings {
                 freq_hz: DS_F.def,
                 threshold_db: DS_THRESH.def,
                 range_db: DS_RANGE.def,
+                relative: false,
             },
             level: LevelS {
                 enabled: false,
@@ -1019,6 +1022,7 @@ mod tests {
         for s in [old.settings, Settings::default()] {
             assert_eq!(s.gate.breath_db, 0.0);
             assert!(!s.tune.rec && s.tune.reference_cents == 0.0);
+            assert!(!s.deesser.relative, "older projects keep the absolute threshold");
             assert_eq!(s.level, LevelS { enabled: false, target_db: -18.0, range_db: 6.0, fast: false, beat_follow_pct: 0.0 });
             assert_eq!((s.saturation.bits, s.saturation.rate_hz, s.saturation.tone_hz), (8.0, 8000.0, 20000.0));
             assert_eq!(

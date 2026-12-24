@@ -13,6 +13,8 @@ use crate::model::ChainSpec;
 /// More would make the menu unusable; the rest stays on disk.
 pub const MAX_LISTED: usize = 200;
 
+pub const NO_PRESET_DIR: &str = "Kein Konfigurationsordner gefunden";
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreset {
@@ -100,7 +102,7 @@ pub fn save_in(dir: &Path, spec: &ChainSpec, slots: Vec<SlotConfig>) -> Result<P
 }
 
 pub fn save(spec: &ChainSpec, slots: Vec<SlotConfig>) -> Result<PathBuf, String> {
-    let d = dir().ok_or("Kein Konfigurationsordner gefunden")?;
+    let d = dir().ok_or(NO_PRESET_DIR)?;
     save_in(&d, spec, slots)
 }
 

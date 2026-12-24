@@ -20,6 +20,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::plugin::{HostMode, Instance, Processor, Transport};
+use crate::model::ChainSpec;
+use crate::user_presets;
 
 pub const NUM_SLOTS: usize = 4;
 /// Hosted plugins are always called with at most this many samples (VoxChain's block size).
@@ -164,6 +166,8 @@ pub enum SlotJob {
     OpenEditor(usize),
     /// replace all slots (`label` = preset name for the status message, None = quiet)
     Restore { cfgs: Vec<SlotConfig>, label: Option<String> },
+    /// ask the plugins for their state and write `spec` with it as a preset file into `dir`
+    SavePreset { spec: Box<ChainSpec>, dir: PathBuf },
 }
 
 /// Result of a finished job for the GUI's status line.
@@ -171,6 +175,8 @@ pub enum SlotJob {
 pub struct SlotNotice {
     pub text: String,
     pub ok: bool,
+    /// name of the preset that was just written ([`SlotJob::SavePreset`])
+    pub saved_preset: Option<String>,
 }
 
 pub struct HostSlots {
@@ -697,7 +703,7 @@ impl HostSlots {
     }
 
     fn notice(&self, text: String, ok: bool) {
-        self.notices.lock().push(SlotNotice { text, ok });
+        self.notices.lock().push(SlotNotice { text, ok, saved_preset: None });
     }
 
     /// Runs the queued jobs. Windows: called by the queue window from the host's message loop;
@@ -739,6 +745,14 @@ impl HostSlots {
                 },
             },
             SlotJob::Unload(i) => self.unload(i),
+            SlotJob::SavePreset { spec, dir } => match user_presets::save_in(&dir, &spec, self.collect()) {
+                Ok(_) => self.notices.lock().push(SlotNotice {
+                    text: format!("✔ Preset „{}“ gespeichert", spec.name),
+                    ok: true,
+                    saved_preset: Some(spec.name),
+                }),
+                Err(e) => self.notice(format!("Nicht gespeichert: {e}"), false),
+            },
             SlotJob::OpenEditor(i) => {
                 if let Err(e) = self.open_editor(i) {
                     self.notice(e, false);
@@ -886,6 +900,11 @@ impl HostSlots {
             p.resize(NUM_SLOTS, SlotConfig::default());
             return p;
         }
+        self.collect()
+    }
+
+    /// What the slots hold right now, whatever is queued. Calls into the plugins.
+    fn collect(&self) -> Vec<SlotConfig> {
         self.slots
             .iter()
             .map(|slot| {
@@ -1032,6 +1051,36 @@ mod tests {
         assert!(js.contains("\"pos\":\"post\""));
         let back: SlotConfig = serde_json::from_str(r#"{"path":"y.vst3"}"#).unwrap();
         assert_eq!(back.pos, SlotPos::Pre);
+    }
+
+    #[test]
+    fn presets_are_saved_by_a_queued_job() {
+        let dir = std::env::temp_dir().join(format!("voxchain-save-job-{}", std::process::id()));
+        let slots = HostSlots::default();
+        // a plugin that can't be loaded here keeps its saved state, so there is one to write
+        let cfg = SlotConfig { path: "/does/not/exist/Gone.vst3".into(), name: "Gone".into(), comp_state: b64(b"abc"), ..Default::default() };
+        slots.restore(vec![cfg]);
+        slots.take_notices();
+        let spec = ChainSpec { name: "Mein Lead".into(), ..Default::default() };
+        slots.post(SlotJob::SavePreset { spec: Box::new(spec), dir: dir.clone() });
+        // queued before the save ran: must not end up in the preset
+        slots.post(SlotJob::Restore { cfgs: Vec::new(), label: None });
+        assert!(!dir.exists(), "nothing happens while the GUI draws");
+        slots.run_deferred();
+        let n = slots.take_notices();
+        assert_eq!(n.len(), 1);
+        assert!(n[0].ok && n[0].saved_preset.as_deref() == Some("Mein Lead"), "{n:?}");
+        let saved = user_presets::list_in(&dir);
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0].spec.name.as_str(), saved[0].slots[0].name.as_str()), ("Mein Lead", "Gone"));
+        assert_eq!(unb64(&saved[0].slots[0].comp_state), b"abc");
+        // a folder that can't be created is reported, not swallowed
+        let blocked = dir.join("Mein Lead.json").join("x");
+        slots.post(SlotJob::SavePreset { spec: Box::default(), dir: blocked });
+        slots.run_deferred();
+        let n = slots.take_notices();
+        assert!(!n[0].ok && n[0].saved_preset.is_none(), "{n:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1198,6 +1247,13 @@ mod tests {
         let peak = out.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
         assert_eq!(peak.0, lat);
         assert!((peak.1 - 0.5).abs() < 1e-6);
+        // a queued preset save asks the running plugin for its state
+        let dir = std::env::temp_dir().join(format!("voxchain-save-hosted-{}", std::process::id()));
+        slots.post(SlotJob::SavePreset { spec: Box::new(ChainSpec { name: "Live".into(), ..Default::default() }), dir: dir.clone() });
+        slots.run_deferred();
+        let saved = user_presets::list_in(&dir);
+        assert!(saved[0].slots[0].bypass && !saved[0].slots[0].comp_state.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
         // the host's reset reaches the plugin and the delay
         slots.reset();
         slots.deactivate();

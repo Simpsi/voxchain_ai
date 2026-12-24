@@ -8,7 +8,9 @@ use crate::plugins;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::BufRead;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -463,16 +465,49 @@ pub enum AiStatus {
     Done(Result<AiOutcome, String>),
 }
 
+/// Stops a running request from another thread: closes its connection, so the API stops
+/// writing (and charging for) an answer nobody reads.
+#[derive(Default)]
+pub struct Cancel {
+    flag: AtomicBool,
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+        if let Some(a) = self.agent.lock().take() {
+            a.shutdown();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    /// The agent the request runs on from now on.
+    fn attach(&self, agent: &ureq::Agent) {
+        let mut slot = self.agent.lock();
+        if self.is_cancelled() {
+            agent.clone().shutdown();
+        } else {
+            *slot = Some(agent.clone());
+        }
+    }
+}
+
 /// Shared job slot polled by the GUI.
 #[derive(Clone)]
 pub struct AiJob {
     pub status: Arc<Mutex<AiStatus>>,
+    cancel: Arc<Cancel>,
 }
 
 impl Default for AiJob {
     fn default() -> Self {
         Self {
             status: Arc::new(Mutex::new(AiStatus::Idle)),
+            cancel: Arc::new(Cancel::default()),
         }
     }
 }
@@ -494,13 +529,20 @@ impl AiJob {
             };
         }
         let status = self.status.clone();
+        let cancel = self.cancel.clone();
         std::thread::Builder::new()
             .name("voxchain-ai".into())
             .spawn(move || {
-                let res = run_request(&req);
+                let res = run_request(&req, &cancel);
                 *status.lock() = AiStatus::Done(res);
             })
             .ok();
+    }
+
+    /// Stops the running request and drops its result; this job is ready for the next one.
+    pub fn abort(&mut self) {
+        self.cancel.cancel();
+        *self = Self::default();
     }
 
     /// Takes a finished result (if any) and resets to idle.
@@ -530,7 +572,7 @@ MODULE GUIDE (typical values, go outside them when a style calls for it):
 - gate: removes room noise/bleed between phrases. threshold 6-10 dB above the noise floor (typ. -55..-40), range 10-25 dB (natural) or 40+ (hard), attack 0.5-3 ms, hold 20-80 ms, release 80-250 ms. Disable for clean studio recordings or when breaths are part of the vibe. breath_db (de-breath, works only with the gate on; range_db 0 = de-breath without gating): 6-12 for exposed vocals (clean/R&B leads, dry upfront rap, ballads), else 0.
 - tune: real-time pitch correction modelled on Auto-Tune Pro, with a clean varispeed engine (no grainy artefacts). retune_ms 0-5 = hard robotic snap (modern trap/rage/underground melodic), 8-25 = tight but natural, 40-100 = gentle. strength_pct usually 100. humanize_pct: held notes are retuned more slowly so their vibrato and movement stay, short notes still snap at retune_ms (0 = every note snaps; 15-35 strong but smooth tune; 40-70 natural pop/R&B). flex_pct: correct only when the voice is near the note, so slides, scoops and bends pass untouched (0 = classic, always correct; 20-50 natural; 60-100 just gentle nudges). Hard robotic tune: humanize 0-10, flex 0. "Strong but smooth" melodic tune: retune 4-12, humanize 15-35, flex 0-20. Natural tuning: retune 15-40, humanize 30-60, flex 20-50. key/scale MUST match the beat. If the user gives the key, use it. If an analysis gives an estimated key you may use it but say in the explanation that it was estimated from the vocal and should be checked against the beat. Otherwise use scale "chromatic" (works in any key) and tell the user to set key/scale for the stronger effect. Keys are written with sharps only (C#, D#, F#, G#, A#). The modes dorian, phrygian, mixolydian and blues (minor blues scale) only when the beat or the user clearly calls for them; most beats are major or minor. pitch_semi shifts the output AFTER the correction (formants stay), so it moves the whole melody: +12/-12 (an octave) stays in key; any other value is only in key if the user sings that many semitones lower (higher for negative values), e.g. records with the FL project transposed down - then set tune.key to the beat key minus pitch_semi (beat A minor, pitch_semi +3 -> key F# minor) and say so in the explanation. Keep pitch_semi 0 unless the user asks for a transposed voice or an octave layer. For the small, bright pitched-up digicore/hyperpop voice that stays in key use formant_semi +1..+3 with pitch_semi 0 (or pitch_semi +12 for a chipmunk octave). formant_semi changes the voice character without changing pitch: +1..+3 smaller/younger/brighter, -1..-3 bigger/darker. Both need the tune module on; set strength_pct 0 for a pure pitch shift without correction. rec (low-latency monitoring mode for recording) is always false. reference_cents: tuning grid for beats that are not tuned to A440 (see BEAT FITTING), else 0.
 - eq: hpf_hz 70-110 (deep male), 100-160 (female/thin/ad-libs), 24dB slope normally. lpf_hz 20000 = off; lower it only for darker/lo-fi/telephone effects (telephone: hpf 400-700 + lpf 2500-4000). mud_* bell: cut 2-5 dB around 200-450 Hz when boomy/boxy. mid_* bell: cut nasal/honky 800-1500 Hz, or gently boost 1-3 kHz for bite. analog_pct adds harmonics to boosted bells only (cuts stay clean): 20-40 subtle analog bite, 50-70 gritty/lo-fi, 0 for clean hi-fi.
-- deesser: split-band, only the band above freq_hz is reduced. freq 5000-6500 (male), 6500-8500 (female). threshold -40..-28 at the reference level, range 4-10 dB (more for bright tuned/air-boosted vocals).
+- deesser: split-band, only the band above freq_hz is reduced. freq 5000-6500 (male), 6500-8500 (female). threshold -40..-28 at the reference level, range 4-10 dB (more for bright tuned/air-boosted vocals). relative true (normal): the threshold follows the level of the voice, so quiet esses are caught too; the same threshold values apply.
 - level (Auto-Level): rides the vocal towards target_db before the compressors. Only when the vocal level varies a lot (quiet and loud parts, distance to the mic): target_db about -18, range_db 4-8, fast for rap, beat_follow_pct 0 unless a beat is on the sidechain. Otherwise off.
 - comp1: FET-style peak compressor for catching transients. threshold so that loud words get 3-8 dB of reduction (about -22..-12 at the reference level), ratio 4-8 (12-20 for aggressive, in-your-face rap), attack 0.5-5 ms, release 40-150 ms, makeup_db roughly half the reduction, mix_pct 100 (or 40-70 for parallel compression).
 - comp2: opto-style RMS leveler for a smooth, consistent vocal. threshold for 2-4 dB reduction (about -24..-16), ratio 2-4, attack 10-30 ms, release 200-800 ms (program dependent).
@@ -698,6 +740,7 @@ pub fn tool_schema() -> Value {
                         ("freq_hz", num("split frequency 3000..12000 Hz")),
                         ("threshold_db", num("-60..0 dBFS")),
                         ("range_db", num("max reduction 0..20 dB")),
+                        ("relative", boolean("threshold follows the voice level; normally true")),
                     ],
                 ),
             ),
@@ -994,6 +1037,8 @@ pub fn build_body(req: &AiRequest, web_search: bool, messages: &[Value]) -> Valu
         "tool_choice": { "type": "auto" },
         "output_config": { "effort": req.config.effort },
         "messages": messages,
+        // events as they are written: a cancelled request stops where it is
+        "stream": true,
     })
 }
 
@@ -1010,7 +1055,7 @@ WERTE (Einheit, erlaubter Bereich, typisch)
 - tune: key C/C#/D/D#/E/F/F#/G/G#/A/A#/B (nur mit #, kein Bb/Eb), scale chromatic/major/minor/harmonic_minor/major_pentatonic/minor_pentatonic/dorian/phrygian/mixolydian/blues (Modi und Blues nur, wenn Beat oder Wunsch sie klar verlangen), retune_ms 0…200 (0-5 = harter Robo-Snap, 8-25 = tight, 40+ = natürlich), strength_pct 0…100, humanize_pct 0…100 (gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato; 0 = alles snappt, 15-35 stark aber weich, 40-70 natürlich), flex_pct 0…100 (korrigiert nur nahe am Ton, Slides/Bends bleiben frei; 0 = klassisch, 20-50 natürlich). Tonart unbekannt → "chromatic". formant_semi -5…5 (0 = aus; + kleiner/heller, - größer/dunkler). pitch_semi -12…12 verschiebt die Ausgabe NACH der Korrektur, also die ganze Melodie: +12/-12 bleibt in der Tonart, jeder andere Wert nur, wenn ich so viele Halbtöne tiefer (bei Minus höher) singe, z. B. mit runtertransponiertem FL-Projekt aufgenommen – dann tune.key = Beat-Tonart minus pitch_semi (Beat A-Moll, +3 → "F#" minor) und das in der Erklärung sagen. Für den kleinen, hellen Pitched-Up-Sound in der Tonart: formant_semi +1…+3 mit pitch_semi 0 (oder pitch_semi +12). Beide brauchen tune enabled; strength_pct 0 = nur Pitch-Shift ohne Korrektur. rec immer false. reference_cents -50…50 (Beat-Stimmung, sonst 0).
 - level (Auto-Level, nur bei stark schwankendem Pegel): target_db -30…-10 (ca. -18), range_db 0…12, fast true/false, beat_follow_pct 0…100
 - eq: hpf_hz 20…800 (Männerstimme 70-110, dünn/Ad-Libs 100-160), hpf_slope "12dB"/"24dB", lpf_hz 2000…20000 (20000 = aus), mud_hz 120…1000 / mud_db -15…6 / mud_q 0.3…5, mid_hz 500…5000 / mid_db -15…6 / mid_q 0.3…5, analog_pct 0…100 (Obertöne auf angehobenen Bändern wie ein Analog-EQ; 20-40 dezent, 50-70 dreckig)
-- deesser: freq_hz 3000…12000 (m 5000-6500, w 6500-8500), threshold_db -60…0 (typ. -40…-28), range_db 0…20
+- deesser: freq_hz 3000…12000 (m 5000-6500, w 6500-8500), threshold_db -60…0 (typ. -40…-28), range_db 0…20, relative true (Threshold folgt der Stimme, so lassen)
 - comp1 (FET): threshold_db -60…0, ratio 1…20, attack_ms 0.05…50, release_ms 10…1000, makeup_db -6…24, mix_pct 0…100 (laute Wörter 3-8 dB Reduktion)
 - comp2 (Opto): threshold_db -60…0, ratio 1…10, attack_ms 1…100, release_ms 30…3000, makeup_db -6…24, mix_pct 0…100 (2-4 dB Reduktion)
 - saturation: mode "warm"/"tape"/"crunch"/"fuzz"/"bitcrush" (fuzz = schiefer Hard-Clip, bitcrush = Lo-Fi; für Rage/Digicore/Hyperpop, mix_pct dann 25-50), drive_db 0…30 (3-8 dezent, 10-18 deutlich), mix_pct 0…100, bits 4…16 / rate_hz 2000…24000 (bitcrush), tone_hz 2000…20000 (Tiefpass, 20000 = aus)
@@ -1673,15 +1718,121 @@ fn is_timeout(e: &ureq::Error) -> bool {
     }
 }
 
-fn post(agent: &ureq::Agent, key: &str, body: &Value) -> Result<(u16, String), String> {
+/// Puts a streamed answer (server-sent events) back together: the same JSON a request without
+/// streaming returns. An error event inside the stream comes back as (HTTP status, error JSON).
+fn read_stream(mut r: impl BufRead) -> Result<Result<Value, (u16, String)>, std::io::Error> {
+    let mut msg = Value::Null;
+    let mut blocks: Vec<Value> = Vec::new();
+    // tool inputs arrive as pieces of JSON text
+    let mut inputs: Vec<String> = Vec::new();
+    let mut data = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let l = line.trim_end_matches(['\n', '\r']);
+        if let Some(d) = l.strip_prefix("data:") {
+            data.push_str(d.strip_prefix(' ').unwrap_or(d));
+            continue;
+        }
+        if !l.is_empty() || data.is_empty() {
+            continue; // event names repeat the type in the data; comments
+        }
+        let ev: Value = serde_json::from_str(&std::mem::take(&mut data)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let i = ev["index"].as_u64().unwrap_or(0) as usize;
+        match ev["type"].as_str().unwrap_or("") {
+            "message_start" => msg = ev["message"].clone(),
+            "content_block_start" => {
+                if i == blocks.len() {
+                    blocks.push(ev["content_block"].clone());
+                    inputs.push(String::new());
+                }
+            }
+            "content_block_delta" => {
+                let (Some(b), Some(input)) = (blocks.get_mut(i), inputs.get_mut(i)) else { continue };
+                let d = &ev["delta"];
+                let mut append = |field: &str| {
+                    let mut s = b[field].as_str().unwrap_or("").to_string();
+                    s.push_str(d[field].as_str().unwrap_or(""));
+                    b[field] = Value::String(s);
+                };
+                match d["type"].as_str().unwrap_or("") {
+                    "text_delta" => append("text"),
+                    "thinking_delta" => append("thinking"),
+                    "signature_delta" => append("signature"),
+                    "input_json_delta" => input.push_str(d["partial_json"].as_str().unwrap_or("")),
+                    "citations_delta" => match b["citations"].as_array_mut() {
+                        Some(c) => c.push(d["citation"].clone()),
+                        None => b["citations"] = json!([d["citation"]]),
+                    },
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                if let (Some(b), Some(input)) = (blocks.get_mut(i), inputs.get(i)) {
+                    // cut off by max_tokens: the input stays empty, the stop reason tells why
+                    if let Ok(v) = serde_json::from_str::<Value>(input) {
+                        b["input"] = v;
+                    }
+                }
+            }
+            "message_delta" => {
+                for (k, v) in ev["delta"].as_object().into_iter().flatten() {
+                    msg[k] = v.clone();
+                }
+                // the counts are totals, not increments
+                for (k, v) in ev["usage"].as_object().into_iter().flatten() {
+                    msg["usage"][k] = v.clone();
+                }
+            }
+            "message_stop" => {
+                msg["content"] = Value::Array(blocks);
+                return Ok(Ok(msg));
+            }
+            "error" => {
+                let status = match ev["error"]["type"].as_str().unwrap_or("") {
+                    "invalid_request_error" => 400,
+                    "authentication_error" => 401,
+                    "permission_error" => 403,
+                    "rate_limit_error" => 429,
+                    "timeout_error" => 504,
+                    "overloaded_error" => 529,
+                    _ => 500,
+                };
+                return Ok(Err((status, ev.to_string())));
+            }
+            _ => {} // ping, and whatever the API adds later
+        }
+    }
+}
+
+/// One API call: (HTTP status, JSON text). A streamed answer comes back as one message.
+fn post(agent: &ureq::Agent, url: &str, key: &str, body: &Value) -> Result<(u16, String), String> {
     let resp = agent
-        .post(&api_url())
+        .post(url)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)
         .header("content-type", "application/json")
+        // compressed events would wait in the decoder
+        .header("accept-encoding", "identity")
         .send_json(body)
         .map_err(|e| if is_timeout(&e) { TIMEOUT_MSG.to_string() } else { format!("Keine Verbindung zu Claude: {e}") })?;
     let status = resp.status().as_u16();
+    let streamed = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("event-stream"));
+    if status == 200 && streamed {
+        let reader = resp.into_body().into_with_config().limit(20 * 1024 * 1024).reader();
+        return match read_stream(std::io::BufReader::new(reader)) {
+            Ok(Ok(msg)) => Ok((200, msg.to_string())),
+            Ok(Err(e)) => Ok(e),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err("Verbindung zu Claude unterbrochen – nochmal versuchen.".into()),
+            Err(e) => {
+                let e = ureq::Error::from(e);
+                Err(if is_timeout(&e) { TIMEOUT_MSG.to_string() } else { format!("Antwort konnte nicht gelesen werden: {e}") })
+            }
+        };
+    }
     let text = resp
         .into_body()
         .with_config()
@@ -1703,7 +1854,13 @@ fn continue_paused_turn(messages: &mut Vec<Value>, content: Vec<Value>) {
     messages.push(json!({ "role": "assistant", "content": content }));
 }
 
-pub fn run_request(req: &AiRequest) -> Result<AiOutcome, String> {
+pub fn run_request(req: &AiRequest, cancel: &Cancel) -> Result<AiOutcome, String> {
+    run_request_at(req, cancel, &api_url())
+}
+
+const CANCELLED: &str = "Abgebrochen";
+
+fn run_request_at(req: &AiRequest, cancel: &Cancel, url: &str) -> Result<AiOutcome, String> {
     let t0 = Instant::now();
     let key = req.config.api_key.trim().to_string();
     if key.is_empty() {
@@ -1721,6 +1878,7 @@ pub fn run_request(req: &AiRequest) -> Result<AiOutcome, String> {
             .into()
     };
     let mut agent = make_agent(true);
+    cancel.attach(&agent);
     let mut tried_fallback = false;
 
     let mut web_search = req.config.web_search;
@@ -1732,12 +1890,17 @@ pub fn run_request(req: &AiRequest) -> Result<AiOutcome, String> {
 
     for _round in 0..5 {
         let body = build_body(req, web_search, &messages);
-        let (status, text) = match post(&agent, &key, &body) {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let (status, text) = match post(&agent, url, &key, &body) {
             Ok(r) => r,
+            Err(_) if cancel.is_cancelled() => return Err(CANCELLED.into()),
             Err(e) if !tried_fallback && e.to_lowercase().contains("certificate") => {
                 tried_fallback = true;
                 agent = make_agent(false);
-                post(&agent, &key, &body)?
+                cancel.attach(&agent);
+                post(&agent, url, &key, &body)?
             }
             Err(e) => return Err(e),
         };
@@ -1921,9 +2084,137 @@ mod tests {
             vst3_names: vec![],
             voice_profile: None,
         };
-        let err = run_request(&req).unwrap_err();
+        let err = run_request(&req, &Cancel::default()).unwrap_err();
         eprintln!("error message: {err}");
         assert!(err.contains("API-Key ungültig"), "{err}");
+    }
+
+    /// A one-request HTTP server: answers with `head`, then hands the socket to `then`.
+    fn mock_api(then: impl FnOnce(std::net::TcpStream) + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/messages", srv.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = srv.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            // headers and the whole JSON body
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let t = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                if let Some((head, _)) = t.split_once("\r\n\r\n") {
+                    let len: usize = head.split("content-length:").nth(1).map(|l| l.lines().next().unwrap().trim().parse().unwrap()).unwrap_or(0);
+                    if req.len() >= head.len() + 4 + len || (len == 0 && t.ends_with("0\r\n\r\n")) {
+                        break;
+                    }
+                }
+                assert!(n > 0, "request ended early");
+            }
+            let body: String = String::from_utf8_lossy(&req).split_whitespace().collect();
+            assert!(body.contains("\"stream\":true"), "{}", body.chars().take(600).collect::<String>());
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\nconnection: close\r\n\r\n").unwrap();
+            then(s);
+        });
+        (url, h)
+    }
+
+    fn key_request() -> AiRequest {
+        AiRequest { prompt: "mehr hall".into(), config: Config { api_key: "sk-ant-test".into(), web_search: false, ..Default::default() }, ..Default::default() }
+    }
+
+    #[test]
+    fn a_streamed_answer_becomes_a_chain() {
+        use std::io::Write;
+        let mut s = Settings::default();
+        s.reverb.enabled = true;
+        s.reverb.mix_pct = 31.0;
+        let input = serde_json::to_string(&ChainSpec { name: "Hallig".into(), explanation: "Mehr Hall.".into(), settings: s, ..Default::default() }).unwrap();
+        let mut ev: Vec<Value> = vec![
+            json!({"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "content": [], "stop_reason": null,
+                "usage": {"input_tokens": 1000, "output_tokens": 1, "cache_read_input_tokens": 500}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            json!({"type": "ping"}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "abc"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Klar, "}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "größerer Raum."}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "citations_delta", "citation": {"url": "https://a.b", "title": "A"}}}),
+            json!({"type": "content_block_stop", "index": 1}),
+            json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t", "name": TOOL_NAME, "input": {}}}),
+        ];
+        // cut at arbitrary places, like the API does
+        let chars: Vec<char> = input.chars().collect();
+        for part in chars.chunks(37) {
+            ev.push(json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": part.iter().collect::<String>()}}));
+        }
+        ev.push(json!({"type": "content_block_stop", "index": 2}));
+        ev.push(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 900}}));
+        ev.push(json!({"type": "message_stop"}));
+        let (url, h) = mock_api(move |mut s| {
+            for e in &ev {
+                write!(s, "event: {}\r\ndata: {e}\r\n\r\n", e["type"].as_str().unwrap()).unwrap();
+            }
+        });
+        let out = run_request_at(&key_request(), &Cancel::default(), &url).unwrap();
+        h.join().unwrap();
+        let spec = out.spec.unwrap();
+        assert_eq!((spec.name.as_str(), spec.settings.reverb.mix_pct), ("Hallig", 31.0));
+        assert_eq!(out.text, "Klar, größerer Raum.");
+        assert_eq!(out.sources, [("A".to_string(), "https://a.b".to_string())]);
+        // totals: 1000 in, 500 cached, 900 out (not 901)
+        assert!((out.cost_usd - (1000.0 * 2.0 + 500.0 * 0.2 + 900.0 * 10.0) / 1e6).abs() < 1e-9, "{}", out.cost_usd);
+    }
+
+    #[test]
+    fn stream_errors_and_cut_offs_are_reported() {
+        let sse = |evs: &[Value]| evs.iter().map(|e| format!("event: x\ndata: {e}\n\n")).collect::<String>();
+        let err = sse(&[json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})]);
+        let (status, text) = read_stream(err.as_bytes()).unwrap().unwrap_err();
+        assert_eq!(status, 529);
+        assert!(friendly_http_error(status, &text).contains("überlastet"));
+        let cut = sse(&[json!({"type": "message_start", "message": {"usage": {}}})]);
+        assert_eq!(read_stream(cut.as_bytes()).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        // max_tokens in the middle of the tool call: the stop reason survives
+        let half = sse(&[
+            json!({"type": "message_start", "message": {"usage": {}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "name": TOOL_NAME, "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"name\": \"Ha"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 32000}}),
+            json!({"type": "message_stop"}),
+        ]);
+        assert_eq!(read_stream(half.as_bytes()).unwrap().unwrap()["stop_reason"], "max_tokens");
+    }
+
+    #[test]
+    fn cancelling_closes_the_connection() {
+        use std::io::{Read, Write};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (url, h) = mock_api(move |mut s| {
+            write!(s, "event: ping\ndata: {{\"type\": \"ping\"}}\n\n").unwrap();
+            tx.send(()).unwrap();
+            // Claude "thinks" silently; the read ends when the plugin hangs up
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let gone = match s.read(&mut [0u8; 16]) {
+                Ok(n) => n == 0,
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+            };
+            assert!(gone, "the connection stayed open");
+        });
+        let cancel = Arc::new(Cancel::default());
+        let c = cancel.clone();
+        let job = std::thread::spawn(move || run_request_at(&key_request(), &c, &url));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let t0 = Instant::now();
+        cancel.cancel();
+        assert_eq!(job.join().unwrap().unwrap_err(), CANCELLED);
+        h.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        // cancelled before it started: nothing is sent at all
+        assert_eq!(run_request_at(&key_request(), &cancel, "http://127.0.0.1:9/").unwrap_err(), CANCELLED);
     }
 
     #[test]

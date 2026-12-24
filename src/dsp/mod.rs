@@ -289,6 +289,7 @@ impl VoxDsp {
 
         self.en_ds.set(s.deesser.enabled);
         self.ds.set_params(s.deesser.freq_hz, s.deesser.threshold_db, s.deesser.range_db);
+        self.ds.set_relative(s.deesser.relative);
 
         self.en_lvl.set(s.level.enabled);
         let l = &s.level;

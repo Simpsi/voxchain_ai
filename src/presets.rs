@@ -84,7 +84,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 90.0;
     s.eq.mud_hz = 300.0;
     s.eq.mud_db = -2.5;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6500.0, threshold_db: -32.0, range_db: 6.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6500.0, threshold_db: -32.0, range_db: 6.0, relative: true };
     s.comp1 = comp(-16.0, 4.0, 3.0, 80.0, 3.0, 100.0);
     s.comp2 = comp(-20.0, 3.0, 15.0, 400.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 4.0, mix_pct: 60.0, ..Default::default() };
@@ -103,7 +103,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 100.0;
     s.eq.mud_hz = 280.0;
     s.eq.mud_db = -3.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -34.0, range_db: 8.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -34.0, range_db: 8.0, relative: true };
     s.comp1 = comp(-18.0, 8.0, 1.0, 60.0, 5.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 12.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 6.0, mix_pct: 70.0, ..Default::default() };
@@ -127,7 +127,7 @@ fn factory() -> Vec<Preset> {
     s.eq.mid_hz = 1100.0;
     s.eq.mid_db = -2.0;
     s.eq.mid_q = 1.5;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -36.0, range_db: 9.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -36.0, range_db: 9.0, relative: true };
     s.comp1 = comp(-20.0, 6.0, 2.0, 90.0, 4.0, 100.0);
     s.comp2 = comp(-24.0, 3.0, 15.0, 500.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 5.0, mix_pct: 50.0, ..Default::default() };
@@ -153,7 +153,7 @@ fn factory() -> Vec<Preset> {
     s.eq.mid_db = 2.0;
     s.eq.analog_pct = 50.0;
     s.eq.mid_q = 1.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6000.0, threshold_db: -30.0, range_db: 6.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6000.0, threshold_db: -30.0, range_db: 6.0, relative: true };
     s.comp1 = comp(-24.0, 12.0, 0.5, 50.0, 8.0, 100.0);
     s.comp2 = comp(-20.0, 4.0, 10.0, 200.0, 2.0, 100.0);
     // fuzz (biased hard clip) is the rage sound; the tone low-pass takes the fizz off the wet part
@@ -178,7 +178,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 80.0;
     s.eq.mud_hz = 250.0;
     s.eq.mud_db = -2.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 7.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 7.0, relative: true };
     s.comp1 = comp(-18.0, 4.0, 5.0, 120.0, 3.0, 100.0);
     s.comp2 = comp(-22.0, 2.5, 20.0, 600.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 4.0, mix_pct: 50.0, ..Default::default() };
@@ -198,7 +198,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 160.0;
     s.eq.mud_hz = 350.0;
     s.eq.mud_db = -3.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 8.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 8.0, relative: true };
     s.comp1 = comp(-20.0, 6.0, 2.0, 70.0, 4.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 8.0, mix_pct: 60.0, ..Default::default() };
     s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0 };
@@ -217,7 +217,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 140.0;
     s.eq.mud_hz = 320.0;
     s.eq.mud_db = -3.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7500.0, threshold_db: -36.0, range_db: 9.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 7500.0, threshold_db: -36.0, range_db: 9.0, relative: true };
     s.comp1 = comp(-20.0, 6.0, 1.0, 60.0, 4.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 12.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 6.0, mix_pct: 55.0, ..Default::default() };
@@ -260,7 +260,7 @@ fn factory() -> Vec<Preset> {
     s.eq.hpf_hz = 90.0;
     s.eq.mud_hz = 280.0;
     s.eq.mud_db = -3.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6000.0, threshold_db: -32.0, range_db: 6.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6000.0, threshold_db: -32.0, range_db: 6.0, relative: true };
     s.comp1 = comp(-18.0, 6.0, 2.0, 60.0, 4.0, 100.0);
     s.comp2 = comp(-22.0, 3.0, 15.0, 300.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 5.0, mix_pct: 60.0, ..Default::default() };
@@ -297,7 +297,7 @@ fn vanille_base() -> Settings {
     s.eq.mid_hz = 1000.0;
     s.eq.mid_db = -1.5;
     s.eq.mid_q = 1.4;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7200.0, threshold_db: -36.0, range_db: 9.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 7200.0, threshold_db: -36.0, range_db: 9.0, relative: true };
     s.comp1 = comp(-20.0, 5.0, 2.5, 75.0, 4.0, 100.0);
     s.comp2 = comp(-24.0, 3.0, 15.0, 500.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Tape, drive_db: 5.0, mix_pct: 45.0, ..Default::default() };
@@ -488,7 +488,7 @@ fn che_base() -> Settings {
     s.eq.mid_db = 2.5;
     s.eq.analog_pct = 50.0;
     s.eq.mid_q = 1.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6500.0, threshold_db: -30.0, range_db: 8.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6500.0, threshold_db: -30.0, range_db: 8.0, relative: true };
     s.comp1 = comp(-26.0, 12.0, 0.5, 40.0, 9.0, 100.0);
     s.comp2 = comp(-20.0, 4.0, 5.0, 150.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 18.0, mix_pct: 55.0, ..Default::default() };
@@ -600,7 +600,7 @@ fn pz() -> Vec<Preset> {
     s.eq.mid_db = 1.5;
     s.eq.analog_pct = 30.0;
     s.eq.mid_q = 1.2;
-    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -32.0, range_db: 7.0 };
+    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -32.0, range_db: 7.0, relative: true };
     s.comp1 = comp(-20.0, 5.0, 2.0, 70.0, 4.5, 100.0);
     s.comp2 = comp(-22.0, 3.0, 15.0, 400.0, 2.0, 100.0);
     s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 5.0, mix_pct: 45.0, ..Default::default() };
@@ -652,6 +652,7 @@ mod tests {
         for p in super::all() {
             let s = &p.settings;
             assert!(!s.tune.rec && s.tune.reference_cents == 0.0, "{}: REC or tuning reference", p.name);
+            assert_eq!(s.deesser.relative, s.deesser.enabled, "{}: the de-esser follows the voice", p.name);
             let used: Vec<&str> = [
                 (s.stack.enabled, "stack"),
                 (s.level.enabled, "level"),

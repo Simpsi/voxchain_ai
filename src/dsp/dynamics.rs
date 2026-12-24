@@ -274,10 +274,12 @@ impl Breath {
 /// Split-band de-esser: only the band above `freq` is turned down when sibilance exceeds the
 /// threshold. Transparent (exact reconstruction) when no reduction is applied.
 ///
-/// Detection is absolute by default (presets keep their sound). `set_relative(true)` compares
-/// the sibilance band with the whole signal instead, so the input gain no longer matters; the
-/// threshold then reads 20 dB higher (default -32 dB: the band may come within 12 dB of the
-/// whole signal), and passages below -60 dBFS are left alone.
+/// Detection is absolute by default (older projects keep their sound). `set_relative(true)`
+/// compares the sibilance band with the whole signal instead, so quiet esses are caught like
+/// loud ones and the input gain no longer matters. The threshold then reads 22 dB higher
+/// (-32 dB: the band may come within 10 dB of the whole signal), which gives about the same
+/// reduction as absolute detection at the reference level (-18 dBFS active RMS, measured on
+/// speech). Passages below -60 dBFS are left alone.
 pub struct DeEsser {
     sr: f32,
     lp: [Biquad; 2],
@@ -303,7 +305,7 @@ pub struct DeEsser {
 impl DeEsser {
     const RATIO: f32 = 5.0;
     /// Relative detection: the threshold is read this much higher.
-    const REL_OFFSET_DB: f32 = 20.0;
+    const REL_OFFSET_DB: f32 = 22.0;
 
     pub fn new(sr: f32) -> Self {
         Self {
@@ -574,13 +576,102 @@ impl Compressor {
 // Look-ahead limiter
 // ---------------------------------------------------------------------------------------------
 
+/// Peaks between the samples (true peak, like ITU-R BS.1770): the signal is interpolated at
+/// 4x (2x from 88.2 kHz, none from 176.4 kHz) with a short windowed sinc. D/A converters and
+/// MP3/AAC encoders reproduce these peaks, a sample-peak limiter lets them pass.
+struct TruePeak {
+    /// interpolators for the points 1/n, 2/n .. between two samples
+    fir: Vec<[f32; TP_TAPS]>,
+    /// largest possible interpolated value for samples within +-1
+    bound: f32,
+    /// last TP_TAPS samples per channel, stored twice so the FIR reads one straight slice
+    hist: [[f32; 2 * TP_TAPS]; 2],
+    pos: usize,
+    /// samples left in which a loud one is still in the filter (quiet passages skip it)
+    hot: usize,
+}
+
+/// Length of the true-peak interpolators; they look TP_TAPS / 2 samples ahead.
+const TP_TAPS: usize = 16;
+
+impl TruePeak {
+    fn new(sr: f32) -> Self {
+        let n = if sr < 80_000.0 {
+            4
+        } else if sr < 160_000.0 {
+            2
+        } else {
+            1
+        };
+        let bessel = |x: f64| {
+            let (mut sum, mut term) = (1.0, 1.0);
+            for k in 1..30 {
+                term *= (x / (2.0 * k as f64)).powi(2);
+                sum += term;
+            }
+            sum
+        };
+        let mut fir = Vec::new();
+        let mut bound = 1.0f32;
+        for p in 1..n {
+            let at = (TP_TAPS / 2 - 1) as f64 + p as f64 / n as f64;
+            let mut h = [0f64; TP_TAPS];
+            for (i, h) in h.iter_mut().enumerate() {
+                let t = i as f64 - at;
+                let w = 1.0 - (t / (TP_TAPS as f64 / 2.0)).powi(2);
+                let sinc = (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t);
+                *h = sinc * bessel(5.0 * w.max(0.0).sqrt()) / bessel(5.0);
+            }
+            let dc: f64 = h.iter().sum();
+            let h = h.map(|v| (v / dc) as f32);
+            bound = bound.max(h.iter().map(|v| v.abs()).sum());
+            fir.push(h);
+        }
+        Self { fir, bound, hist: [[0.0; 2 * TP_TAPS]; 2], pos: 0, hot: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.hist = [[0.0; 2 * TP_TAPS]; 2];
+        self.hot = 0;
+    }
+
+    /// Takes the next sample; returns the peak between two samples TP_TAPS / 2 back, or 0 while
+    /// nothing in the filter can reach `limit`.
+    #[inline]
+    fn process(&mut self, l: f32, r: f32, limit: f32) -> f32 {
+        let p = self.pos;
+        for (h, x) in self.hist.iter_mut().zip([l, r]) {
+            h[p] = x;
+            h[p + TP_TAPS] = x;
+        }
+        self.pos = (p + 1) % TP_TAPS;
+        if l.abs().max(r.abs()) * self.bound >= limit {
+            self.hot = TP_TAPS;
+        } else if self.hot == 0 {
+            return 0.0;
+        }
+        self.hot -= 1;
+        let mut peak = 0.0f32;
+        for h in &self.hist {
+            // oldest .. newest; the points lie between the two in the middle
+            let x = &h[self.pos..self.pos + TP_TAPS];
+            for f in &self.fir {
+                let y: f32 = x.iter().zip(f).map(|(a, b)| a * b).sum();
+                peak = peak.max(y.abs());
+            }
+        }
+        peak
+    }
+}
+
 /// Brick-wall style peak limiter: sliding-minimum gain over the look-ahead window followed by
 /// a box filter, so the gain is already down when the peak arrives (no overs, no clicks).
-/// The release runs in the log (dB) domain, so it glides back evenly. Detection is sample-peak
-/// (no true-peak). Drive and ceiling glide; switching `enabled` crossfades over 10 ms (the
-/// look-ahead delay, and so the latency, stays the same either way).
+/// The release runs in the log (dB) domain, so it glides back evenly. Detection covers the
+/// peaks between the samples too (see `TruePeak`). Drive and ceiling glide; switching `enabled`
+/// crossfades over 10 ms (the look-ahead delay, and so the latency, stays the same either way).
 pub struct Limiter {
     la: usize,
+    tp: TruePeak,
     dl: Vec<f32>,
     dr: Vec<f32>,
     /// drive each delayed sample was detected with
@@ -592,7 +683,7 @@ pub struct Limiter {
     q_head: usize,
     q_len: usize,
     n: u64,
-    // box filter
+    // box filter; shorter than the look-ahead, because the true-peak detector answers late
     boxb: Vec<f32>,
     box_pos: usize,
     box_sum: f64,
@@ -614,9 +705,12 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new(sr: f32) -> Self {
-        let la = ((sr * 0.0015) as usize).max(8);
+        let la = ((sr * 0.0015) as usize).max(TP_TAPS + 8);
+        // full reduction from two samples before a peak between samples
+        let smooth = la - TP_TAPS / 2 - 2;
         let mut l = Self {
             la,
+            tp: TruePeak::new(sr),
             dl: vec![0.0; la],
             dr: vec![0.0; la],
             dg: vec![1.0; la],
@@ -626,9 +720,9 @@ impl Limiter {
             q_head: 0,
             q_len: 0,
             n: 0,
-            boxb: vec![1.0; la],
+            boxb: vec![1.0; smooth],
             box_pos: 0,
-            box_sum: la as f64,
+            box_sum: smooth as f64,
             lg_rel: 0.0,
             rel: tc_coeff(60.0, sr),
             ceiling: db_to_gain(-1.0),
@@ -670,7 +764,8 @@ impl Limiter {
         let d = self.drive;
         self.dg.iter_mut().for_each(|x| *x = d);
         self.boxb.iter_mut().for_each(|x| *x = 1.0);
-        self.box_sum = self.la as f64;
+        self.box_sum = self.boxb.len() as f64;
+        self.tp.reset();
         self.q_len = 0;
         self.lg_rel = 0.0;
         self.last_gain = 1.0;
@@ -718,8 +813,9 @@ impl Limiter {
             self.amt = (self.amt - self.amt_inc).max(0.0);
         }
         // gain computer, in the log domain (it rests while fully bypassed)
+        let between = self.tp.process(l, r, if self.amt > 0.0 { self.ceiling / self.drive } else { f32::MAX });
         let lgt = if self.amt > 0.0 {
-            let peak = l.abs().max(r.abs()) * self.drive;
+            let peak = l.abs().max(r.abs()).max(between) * self.drive;
             if peak > self.ceiling {
                 (self.ceiling / peak).ln()
             } else {
@@ -736,8 +832,8 @@ impl Limiter {
         let g_rel = if self.lg_rel == 0.0 { 1.0 } else { self.lg_rel.exp() };
         self.box_sum += (g_rel - self.boxb[self.box_pos]) as f64;
         self.boxb[self.box_pos] = g_rel;
-        self.box_pos = (self.box_pos + 1) % self.la;
-        let g = (self.box_sum / self.la as f64) as f32;
+        self.box_pos = (self.box_pos + 1) % self.boxb.len();
+        let g = (self.box_sum / self.boxb.len() as f64) as f32;
         self.last_gain = 1.0 + (g - 1.0) * self.amt;
 
         // delay audio by la samples (dry, with the drive it was detected with)
@@ -1000,6 +1096,61 @@ mod tests {
     }
 
     use std::f32::consts::TAU;
+
+    /// True peak of `x` in dBFS: 16x interpolation with a long sinc (independent of the limiter's).
+    fn true_peak_db(x: &[f32]) -> f32 {
+        let half = 48isize;
+        let mut peak = 0f64;
+        for n in half as usize..x.len() - half as usize {
+            if x[n].abs().max(x[n + 1].abs()) < 0.3 {
+                continue;
+            }
+            for p in 0..16 {
+                let frac = p as f64 / 16.0;
+                let mut y = 0f64;
+                for k in -half + 1..=half {
+                    let t = k as f64 - frac;
+                    let s = if t == 0.0 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+                    let w = (std::f64::consts::PI * t / (2.0 * half as f64)).cos().powi(2);
+                    y += x[(n as isize + k) as usize] as f64 * s * w;
+                }
+                peak = peak.max(y.abs());
+            }
+        }
+        20.0 * peak.log10() as f32
+    }
+
+    #[test]
+    fn limiter_catches_peaks_between_the_samples() {
+        for sr in [44100.0f32, 48000.0, 96000.0] {
+            // a quarter of the sample rate, sampled 45 degrees off its peaks: they lie 3 dB
+            // above every sample
+            let sine: Vec<f32> = (0..9600).map(|i| 1.2 * (TAU * (i as f32 * 0.25 + 0.125)).sin()).collect();
+            // short bright bursts (consonants) at changing phases
+            let bursts: Vec<f32> = (0..19200)
+                .map(|i| {
+                    let t = (i % 1777) as f32 / sr;
+                    let f = 3000.0 + 900.0 * (i / 1777) as f32;
+                    2.5 * (1.0 - (-t * 9000.0).exp()) * (-t * 900.0).exp() * (TAU * f * t + 0.7 * (i / 1777) as f32).sin()
+                })
+                .collect();
+            for (name, x) in [("sine", sine), ("bursts", bursts)] {
+                let limited = |between: bool| {
+                    let mut l = Limiter::new(sr);
+                    if !between {
+                        l.tp.fir.clear(); // samples only, as up to 1.4
+                    }
+                    l.set_params(3.0, -1.0, 60.0, sr);
+                    true_peak_db(&x.iter().map(|&v| l.process(v, -v).0).collect::<Vec<_>>())
+                };
+                let (tp, old) = (limited(true), limited(false));
+                eprintln!("{sr} {name}: {tp:.2} dBTP, samples only {old:.2}");
+                assert!(tp < -1.0 + 0.25, "{sr} {name}: {tp} dBTP");
+                assert!(tp > -2.0, "{sr} {name}: over-limited, {tp} dBTP");
+                assert!(sr > 80_000.0 || old > tp + 0.3, "{sr} {name}: samples only {old}, now {tp}");
+            }
+        }
+    }
 
     /// Largest second difference: steps and kinks (clicks) stand out against smooth signals.
     fn max_d2(y: &[f32]) -> f32 {

@@ -232,6 +232,8 @@ pub struct VoxParams {
     pub ds_thresh: FloatParam,
     #[id = "ds_rng"]
     pub ds_range: FloatParam,
+    #[id = "ds_rel"]
+    pub ds_relative: BoolParam,
 
     #[id = "lvl_on"]
     pub lvl_on: BoolParam,
@@ -445,6 +447,7 @@ impl Default for VoxParams {
             ds_freq: p_hz("De-Ess Freq", DS_F),
             ds_thresh: p_db("De-Ess Threshold", DS_THRESH),
             ds_range: p_db("De-Ess Range", DS_RANGE),
+            ds_relative: BoolParam::new("De-Ess Relative", d.deesser.relative),
 
             lvl_on: BoolParam::new("Auto-Level On", d.level.enabled),
             lvl_target: p_db("Auto-Level Target", LVL_TARGET),
@@ -635,6 +638,7 @@ param_map! {
     ds_freq => deesser.freq_hz;
     ds_thresh => deesser.threshold_db;
     ds_range => deesser.range_db;
+    ds_relative => deesser.relative;
     lvl_on => level.enabled;
     lvl_target => level.target_db;
     lvl_range => level.range_db;
@@ -742,13 +746,14 @@ mod tests {
     #[test]
     fn new_parameters_round_trip() {
         use crate::model::{DelayMode, LevelS, SatType, StackS};
-        // every parameter added in 1.4 reaches its field and keeps its value through the
+        // every parameter added since 1.4 reaches its field and keeps its value through the
         // normalized value the host stores
         let p = VoxParams::default();
         let mut s = Settings::default();
         s.gate.breath_db = 9.0;
         s.tune.rec = true;
         s.tune.reference_cents = -23.0;
+        s.deesser.relative = true;
         s.level = LevelS { enabled: true, target_db: -14.0, range_db: 9.0, fast: true, beat_follow_pct: 40.0 };
         s.saturation.mode = SatType::Bitcrush;
         s.saturation.bits = 6.5;
@@ -774,7 +779,7 @@ mod tests {
         assert_eq!(
             p.changed_by(&s),
             vec![
-                "gate_breath", "tune_rec", "tune_ref", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
+                "gate_breath", "tune_rec", "tune_ref", "ds_relative", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
                 "sat_bits", "sat_rate", "sat_tone", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
                 "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
             ]
@@ -808,7 +813,7 @@ mod tests {
         ] {
             assert!(close(a, b), "{a} != {b}");
         }
-        assert!(back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
+        assert!(back.deesser.relative && back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
         assert_eq!((back.saturation.mode, back.delay.mode), (SatType::Bitcrush, DelayMode::Reverse));
         // REC changes the latency: like Tune On, not automatable
         assert!(p.tune_rec.flags().contains(ParamFlags::NON_AUTOMATABLE));

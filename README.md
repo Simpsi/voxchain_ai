@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.4-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.4.1-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.4-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.4.1-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,13 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.4.1
+
+- **De-Esser „Folgt Stimme“**: Der Threshold richtet sich nach der Lautstärke deiner Stimme, leise Zischlaute werden genauso erwischt wie laute. In den Presets und KI-Chains an, in alten Projekten aus (Schalter im De-Esser-Fenster)
+- **Limiter** fängt auch Spitzen zwischen den Samples ab (True Peak), damit beim Umwandeln in MP3 oder beim Streaming nichts übersteuert
+- **Abbrechen** stoppt eine KI-Anfrage jetzt wirklich, statt nur die Antwort zu verwerfen
+- **Preset speichern** mit Plugin-Slots fragt die Plugins erst nach dem Zeichnen der Oberfläche ab – das konnte vorher zum Absturz führen
 
 ## Neu in 1.4
 
@@ -50,7 +57,7 @@ Behoben:
 | **Gate** | macht Rauschen zwischen den Phrasen leiser · **De-Breath** für Atmer |
 | **Tune** | Echtzeit-Autotune nach dem Vorbild von Auto-Tune Pro: Key, Scale, Speed bis zum harten Robo-Snap · **Humanize** und **Flex** für natürliche lange Töne und Slides · **Pitch** ±12 Halbtöne · **Formant** ±5 |
 | **EQ** | Low-Cut (12/24 dB), Mud-Cut, Mitten-Band, High-Cut · **Analog**: Obertöne auf Anhebungen |
-| **De-Esser** | zähmt S- und Zischlaute |
+| **De-Esser** | zähmt S- und Zischlaute · **Folgt Stimme**: gleich stark bei leisen und lauten Stellen |
 | **Comp 1 · FET** | schnell, fängt Spitzen ab |
 | **Comp 2 · Opto** | weich, macht die Lautstärke gleichmäßig |
 | **Sättigung** | Warm, Tape, Crunch, Fuzz oder Bitcrush, parallel mischbar |
@@ -58,7 +65,7 @@ Behoben:
 | **Double** | breite, leicht verstimmte Doppelung |
 | **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus · Reverse und Throw |
 | **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg · Throw |
-| **Limiter** | Sicherheitsnetz am Ende |
+| **Limiter** | Sicherheitsnetz am Ende (True Peak) |
 | **4 Plugin-Slots** | deine eigenen VST3-Plugins direkt im Rack (Pre, Mid oder Post) |
 
 Dazu kommen:
@@ -75,7 +82,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.4-Windows.zip](release/VoxChain-AI-1.4-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.4.1-Windows.zip](release/VoxChain-AI-1.4.1-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.

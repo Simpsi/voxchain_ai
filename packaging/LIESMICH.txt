@@ -1,11 +1,23 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.4
+Version 1.4.1
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.4.1
+- De-Esser „Folgt Stimme“: Der Threshold richtet sich nach der Lautstärke
+  deiner Stimme, leise Zischlaute werden genauso erwischt wie laute. In den
+  Presets und KI-Chains an, in alten Projekten aus (Schalter im
+  De-Esser-Fenster)
+- Der Limiter fängt auch Spitzen zwischen den Samples ab (True Peak), damit
+  beim Umwandeln in MP3 oder beim Streaming nichts übersteuert
+- „Abbrechen“ stoppt eine KI-Anfrage jetzt wirklich, statt nur die Antwort
+  zu verwerfen
+- Preset speichern mit Plugin-Slots fragt die Plugins erst nach dem Zeichnen
+  der Oberfläche ab (das konnte vorher zum Absturz führen)
 
 NEU IN 1.4
 - Stack: zwei gepitchte Layer deiner Stimme (Oktave, Quinte, Harmonien
