@@ -1,6 +1,6 @@
 [package]
 name = "voxchain"
-version = "1.4.1"
+version = "1.5.0"
 edition = "2021"
 # lowest Rust that builds VoxChain (egui 0.37 needs 1.95); releases and CI use 1.97.0
 rust-version = "1.95"

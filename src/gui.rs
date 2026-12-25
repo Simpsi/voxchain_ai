@@ -142,6 +142,13 @@ const HELP: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Smooth (scharfe Stellen)",
+        &[
+            "Sucht zwischen 1,8 und 12 kHz nach Frequenzen, die schrill herausstechen, und senkt nur sie ab, solange sie da sind. An/aus mit „Smooth“ im Modul Tone & Air, Regler per Klick auf „Tone & Air“.",
+            "Stärke = wie viel weg kommt, Empfindlich = ab wann. Hilft bei hartem Tuning, viel Air und Verzerrung.",
+        ],
+    ),
+    (
         "Auto-Level",
         &[
             "Fährt die Stimme automatisch auf gleiche Lautstärke, wie eine Hand am Fader. Die Pille unter „Input“ zeigt, wie weit gerade gefahren wird.",
@@ -1918,19 +1925,25 @@ impl VoxGui {
             let size = fit_size(&painter, &tag, lcd_font(16.0), r.width() - 16.0, 16.0, 11.0);
             lcd_tag(&painter, pos2(r.center().x, r.top() + 38.0), &tag, size);
         }
-        if m == Module::Double {
-            // the Stack lives in the Double window; its on/off sits where other modules show a tag
-            let sr = Rect::from_center_size(pos2(r.center().x, r.top() + 38.0), vec2((r.width() - 16.0).min(62.0), 17.0));
-            let on = p.stk_on.value();
+        // Stack and Smooth live in another module's window; their on/off sits where other modules
+        // show a tag
+        let extra = match m {
+            Module::Double => Some((&p.stk_on, "Stack", STACK_TIP)),
+            Module::Tone => Some((&p.sm_on, "Smooth", SMOOTH_TIP)),
+            _ => None,
+        };
+        if let Some((param, label, tip)) = extra {
+            let sr = Rect::from_center_size(pos2(r.center().x, r.top() + 38.0), vec2((r.width() - 12.0).min(66.0), 17.0));
+            let on = param.value();
             let resp = ui
-                .interact(sr, ui.scope_id().with("stack_pill"), Sense::click())
+                .interact(sr, ui.scope_id().with(label), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{STACK_TIP}\nKlick: an/aus · Einstellungen: Klick auf „Double“"));
-            led_text_pill(&painter, sr, on, face, resp.hovered(), "Stack");
+                .on_hover_text(format!("{tip}\nKlick: an/aus · Einstellungen: Klick auf „{}“", m.name()));
+            led_text_pill(&painter, sr, on, face, resp.hovered(), label);
             if resp.clicked() {
-                setter.begin_set_parameter(&p.stk_on);
-                setter.set_parameter(&p.stk_on, !on);
-                setter.end_set_parameter(&p.stk_on);
+                setter.begin_set_parameter(param);
+                setter.set_parameter(param, !on);
+                setter.end_set_parameter(param);
             }
         }
 
@@ -2497,6 +2510,9 @@ impl VoxGui {
                 });
                 if m == Module::Double {
                     stack_section(ui, setter, &p);
+                }
+                if m == Module::Tone {
+                    smooth_section(ui, setter, &p, self.shared.sm_gr.load(Ordering::Relaxed));
                 }
             });
         if !open {
@@ -3489,6 +3505,31 @@ fn stack_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
     });
 }
 
+/// Smooth (resonance suppressor) in the Tone & Air window: own on/off, two knobs, the live cut.
+fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, cut_db: f32) {
+    let on = p.sm_on.value();
+    ui.add_space(6.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        switch(ui, setter, &p.sm_on, vec2(34.0, 22.0));
+        ui.label(RichText::new("Smooth").font(bold(14.0)).color(if on { TEXT } else { TEXT_DIM })).on_hover_text(SMOOTH_TIP);
+        if on {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!(" {} dB ", db_text(if cut_db < 0.05 { 0.0 } else { -cut_db }))).font(lcd_font(19.0)).color(LCD_INK).background_color(LCD))
+                    .on_hover_text("So stark senkt Smooth die schärfste Stelle gerade ab.");
+            });
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
+        knob(ui, setter, &p.sm_amount, "Stärke", on, 46.0, KnobLabel::Always).on_hover_text("Wie viel von einer scharfen Stelle weggenommen wird (bis 12 dB).");
+        knob(ui, setter, &p.sm_sens, "Empfindlich", on, 46.0, KnobLabel::Always).on_hover_text("Höher = greift schon bei kleinen Spitzen ein. Klingt es dumpf, runterdrehen.");
+    });
+}
+
+const SMOOTH_TIP: &str = "Smooth: zähmt scharfe, pfeifende Stellen automatisch, nur solange sie herausstechen.";
+
 const STACK_TIP: &str = "Stack: bis zu zwei gepitchte Kopien deiner Stimme dazu (Oktave, Quinte, Harmonie).";
 
 /// Tooltip for the beat meter: whether the host delivers the sidechain and whether a beat arrives.
@@ -3689,7 +3730,7 @@ mod tests {
 
     #[test]
     fn help_covers_the_new_features_briefly() {
-        for t in ["REC", "Stimmton", "Stack", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
+        for t in ["REC", "Stimmton", "Stack", "Smooth", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
             let i = help_index(t).unwrap_or_else(|| panic!("help section {t}"));
             assert!(HELP[i].1.len() <= 3, "{t}: at most 3 lines");
         }

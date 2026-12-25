@@ -1008,6 +1008,190 @@ impl Rider {
     }
 }
 
+/// Bands of the resonance suppressor: a sixth of an octave apart from 1.25 kHz up. The outer
+/// ones only listen (they are the neighbours the inner ones are compared with).
+const SM_BANDS: usize = 24;
+const SM_FIRST: usize = 3;
+const SM_LAST: usize = 20;
+const SM_Q: f32 = 8.0;
+/// Samples between two gain updates.
+const SM_STEP: usize = 32;
+/// Deepest cut at 100 %.
+const SM_MAX_DB: f32 = 12.0;
+
+/// Resonance suppressor: turns down single frequencies from 1.8 to 12.6 kHz that stick out of
+/// their surroundings (harsh, whistling spots), and only while they do. Each band's level is
+/// compared with the bands a half to two thirds of an octave away, so neither the input level
+/// nor a broad boost (presence, air) triggers it. The cuts are the band-pass outputs subtracted
+/// from the signal: zero latency, and what is not cut passes bit for bit.
+pub struct Suppressor {
+    a1: [f32; SM_BANDS],
+    a2: [f32; SM_BANDS],
+    a3: [f32; SM_BANDS],
+    k: f32,
+    s1: [f32; SM_BANDS],
+    s2: [f32; SM_BANDS],
+    pow: [f32; SM_BANDS],
+    pow_c: f32,
+    full: f32,
+    /// how much of band j's output arrives at the centre of band k (real part)
+    mix: [[f32; SM_BANDS]; SM_BANDS],
+    /// smoothed cut per band (dB), and the amount subtracted now / its step per sample
+    cut_db: [f32; SM_BANDS],
+    sub: [f32; SM_BANDS],
+    inc: [f32; SM_BANDS],
+    att: f32,
+    rel: f32,
+    n: usize,
+    active: bool,
+    amount: f32,
+    thr_db: f32,
+}
+
+impl Suppressor {
+    pub fn new(sr: f32) -> Self {
+        let f = |k: usize| (1250.0 * (k as f32 / 6.0).exp2()).min(0.45 * sr);
+        let k = 1.0 / SM_Q;
+        let (mut a1, mut a2, mut a3) = ([0.0; SM_BANDS], [0.0; SM_BANDS], [0.0; SM_BANDS]);
+        let mut mix = [[0.0; SM_BANDS]; SM_BANDS];
+        for i in 0..SM_BANDS {
+            let g = (std::f32::consts::PI * f(i) / sr).tan();
+            a1[i] = 1.0 / (1.0 + g * (g + k));
+            a2[i] = g * a1[i];
+            a3[i] = g * a2[i];
+            for (j, m) in mix[i].iter_mut().enumerate() {
+                // prewarped, as the filters see it
+                let x = g / (std::f32::consts::PI * f(j) / sr).tan();
+                let d = SM_Q * (x - 1.0 / x);
+                *m = 1.0 / (1.0 + d * d);
+            }
+        }
+        let c = |ms: f32| 1.0 - (-(SM_STEP as f32) / (ms * 0.001 * sr)).exp();
+        Self {
+            a1,
+            a2,
+            a3,
+            k,
+            s1: [0.0; SM_BANDS],
+            s2: [0.0; SM_BANDS],
+            pow: [0.0; SM_BANDS],
+            pow_c: 1.0 - (-1.0 / (0.012 * sr)).exp(),
+            full: 0.0,
+            mix,
+            cut_db: [0.0; SM_BANDS],
+            sub: [0.0; SM_BANDS],
+            inc: [0.0; SM_BANDS],
+            att: c(8.0),
+            rel: c(70.0),
+            n: 0,
+            active: false,
+            amount: 0.0,
+            thr_db: 6.0,
+        }
+    }
+
+    /// `amount` 0..1: share of the excess that is removed (up to 12 dB at 1). `sens` 0..1: how
+    /// little a frequency has to stick out (10 dB at 0, 2 dB at 1).
+    pub fn set(&mut self, amount: f32, sens: f32) {
+        self.amount = amount.clamp(0.0, 1.0);
+        self.thr_db = 10.0 - 8.0 * sens.clamp(0.0, 1.0);
+    }
+
+    pub fn reset(&mut self) {
+        self.s1 = [0.0; SM_BANDS];
+        self.s2 = [0.0; SM_BANDS];
+        self.pow = [0.0; SM_BANDS];
+        self.cut_db = [0.0; SM_BANDS];
+        self.sub = [0.0; SM_BANDS];
+        self.inc = [0.0; SM_BANDS];
+        self.full = 0.0;
+        self.n = 0;
+        self.active = false;
+    }
+
+    /// The deepest cut right now (dB, >= 0).
+    pub fn reduction_db(&self) -> f32 {
+        self.cut_db.iter().cloned().fold(0.0, f32::max)
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let mut cut = 0.0;
+        for i in 0..SM_BANDS {
+            let v3 = x - self.s2[i];
+            let v1 = self.a1[i] * self.s1[i] + self.a2[i] * v3;
+            let v2 = self.s2[i] + self.a2[i] * self.s1[i] + self.a3[i] * v3;
+            self.s1[i] = 2.0 * v1 - self.s1[i];
+            self.s2[i] = 2.0 * v2 - self.s2[i];
+            let bp = self.k * v1;
+            self.pow[i] += self.pow_c * (bp * bp - self.pow[i]);
+            self.sub[i] += self.inc[i];
+            cut += self.sub[i] * bp;
+        }
+        self.full += self.pow_c * (x * x - self.full);
+        self.n += 1;
+        if self.n >= SM_STEP {
+            self.n = 0;
+            self.update();
+        }
+        if self.active {
+            x - cut
+        } else {
+            x
+        }
+    }
+
+    fn update(&mut self) {
+        // pauses and room noise are left alone (-60 dBFS)
+        let on = self.full > 1e-6;
+        let mut lv = [0.0f32; SM_BANDS];
+        for (l, p) in lv.iter_mut().zip(&self.pow) {
+            *l = 10.0 * (p + 1e-12).log10();
+        }
+        let mut want = [0.0f32; SM_BANDS];
+        let mut any = false;
+        for k in SM_FIRST..=SM_LAST {
+            let (mut sum, mut n) = (0.0, 0.0);
+            for d in 3..=4 {
+                // pairs only, so a falling spectrum does not count as sticking out
+                if k >= d && k + d < SM_BANDS {
+                    sum += lv[k - d] + lv[k + d];
+                    n += 2.0;
+                }
+            }
+            let over = lv[k] - sum / n - self.thr_db;
+            let to = if on && over > 0.0 { (over * self.amount).min(SM_MAX_DB * self.amount) } else { 0.0 };
+            let c = if to > self.cut_db[k] { self.att } else { self.rel };
+            self.cut_db[k] += c * (to - self.cut_db[k]);
+            if self.cut_db[k] < 0.01 && to == 0.0 {
+                self.cut_db[k] = 0.0;
+            }
+            want[k] = 1.0 - 10f32.powf(-self.cut_db[k] / 20.0);
+            any |= want[k] > 0.0;
+        }
+        // neighbouring band-passes overlap: solve for the amounts that give the wanted cut at
+        // each centre (Gauss-Seidel, never negative)
+        let mut c = want;
+        if any {
+            for _ in 0..4 {
+                for k in SM_FIRST..=SM_LAST {
+                    if want[k] > 0.0 {
+                        let others: f32 = (SM_FIRST..=SM_LAST).filter(|&j| j != k).map(|j| self.mix[k][j] * c[j]).sum();
+                        c[k] = (want[k] - others).max(0.0);
+                    }
+                }
+            }
+        }
+        self.active = any || self.sub.iter().any(|v| v.abs() > 1e-6);
+        for k in 0..SM_BANDS {
+            if !self.active {
+                self.sub[k] = 0.0;
+            }
+            self.inc[k] = (c[k] - self.sub[k]) / SM_STEP as f32;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,6 +1302,119 @@ mod tests {
             }
         }
         20.0 * peak.log10() as f32
+    }
+
+    /// Level of `x` at `f` (dB, Hann window).
+    fn level_at(x: &[f32], f: f32, sr: f32) -> f32 {
+        let (mut re, mut im) = (0f64, 0f64);
+        let n = x.len();
+        for (i, &v) in x.iter().enumerate() {
+            let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
+            let p = std::f64::consts::TAU * f as f64 * i as f64 / sr as f64;
+            re += w * v as f64 * p.cos();
+            im += w * v as f64 * p.sin();
+        }
+        (20.0 * ((re * re + im * im).sqrt() * 4.0 / n as f64 + 1e-12).log10()) as f32
+    }
+
+    /// A 140 Hz voice-like buzz (-9 dB/oct) with an optional resonance at `f`, `db` above.
+    fn buzz(sr: f32, f: f32, db: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                (1..90)
+                    .map(|h| {
+                        let fh = 140.0 * h as f32;
+                        let bump = db * (-((fh / f).log2() * 10.0).powi(2)).exp();
+                        0.2 * (h as f32).powf(-1.5) * 10f32.powf(bump / 20.0) * (TAU * fh * i as f32 / sr + h as f32 * h as f32).sin()
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn suppressor_cuts_what_sticks_out() {
+        for sr in [44100.0f32, 48000.0, 96000.0] {
+            for f in [2520.0f32, 3920.0, 7000.0] {
+                let x = buzz(sr, f, 18.0, (sr * 0.6) as usize);
+                let mut s = Suppressor::new(sr);
+                s.set(1.0, 0.8);
+                let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+                let tail = (sr * 0.3) as usize;
+                let d = |fq: f32| level_at(&y[tail..], fq, sr) - level_at(&x[tail..], fq, sr);
+                eprintln!("{sr} {f}: {:.1} dB, 980 Hz {:.2}, reduction {:.1}", d(f), d(980.0), s.reduction_db());
+                assert!(d(f) < -5.0, "{sr} {f}: {} dB", d(f));
+                assert!(d(f) > -13.0, "{sr} {f}: too deep");
+                assert!(d(980.0).abs() < 0.4, "{sr} {f}: the body stays");
+                // the same at -20 dB input: it works on shape, not level
+                let mut q = Suppressor::new(sr);
+                q.set(1.0, 0.8);
+                let z: Vec<f32> = x.iter().map(|&v| q.process(v * 0.1) * 10.0).collect();
+                assert!((level_at(&z[tail..], f, sr) - level_at(&y[tail..], f, sr)).abs() < 0.3);
+            }
+        }
+    }
+
+    #[test]
+    fn suppressor_leaves_the_rest_alone() {
+        let sr = 48000.0;
+        // an even voice spectrum, a broad tilt and white noise: next to nothing happens
+        let mut seed = 1u32;
+        let noise: Vec<f32> = (0..48000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.4 - 0.2
+            })
+            .collect();
+        for (name, x) in [("buzz", buzz(sr, 1000.0, 0.0, 48000)), ("noise", noise)] {
+            let mut s = Suppressor::new(sr);
+            s.set(1.0, 0.5);
+            let y: Vec<f32> = x.iter().map(|&v| s.process(v)).collect();
+            let e = |v: &[f32]| v[9600..].iter().map(|a| (a * a) as f64).sum::<f64>();
+            let diff: Vec<f32> = x.iter().zip(&y).map(|(a, b)| a - b).collect();
+            let db = 10.0 * (e(&diff) / e(&x) + 1e-12).log10();
+            eprintln!("{name}: change {db:.1} dB");
+            assert!(db < -25.0, "{name}: {db} dB");
+        }
+        // 0 % and silence are bit-exact; pauses release the cut
+        let x = buzz(sr, 3500.0, 16.0, 24000);
+        let mut s = Suppressor::new(sr);
+        s.set(0.0, 1.0);
+        assert!(x.iter().all(|&v| s.process(v) == v));
+        s.set(1.0, 0.5);
+        x.iter().for_each(|&v| {
+            s.process(v);
+        });
+        assert!(s.reduction_db() > 3.0);
+        (0..48000).for_each(|_| {
+            assert!(s.process(0.0).abs() < 1.0);
+        });
+        assert_eq!((s.reduction_db(), s.process(1e-5)), (0.0, 1e-5));
+    }
+
+    #[test]
+    fn suppressor_moves_without_clicks() {
+        let sr = 48000.0;
+        // the resonance jumps on and off and the knobs jump too
+        let (a, b) = (buzz(sr, 3500.0, 0.0, 48000), buzz(sr, 3500.0, 16.0, 48000));
+        let x: Vec<f32> = (0..48000)
+            .map(|i| {
+                let m = 0.5 - 0.5 * (TAU * i as f32 / 9600.0).cos();
+                a[i] + (b[i] - a[i]) * m
+            })
+            .collect();
+        let mut s = Suppressor::new(sr);
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let on = (i / 4000) % 2 == 0;
+                s.set(if on { 1.0 } else { 0.2 }, if on { 0.8 } else { 0.3 });
+                s.process(v)
+            })
+            .collect();
+        assert!(max_d2(&y) < 1.15 * max_d2(&x), "{} vs {}", max_d2(&y), max_d2(&x));
+        assert!(y.iter().all(|v| v.is_finite()));
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub mod util;
 use crate::model::{DelayMode, SatType, Settings, Slope};
 use analyzer::{AnalysisSummary, Analyzer};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
-use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider};
+use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
 use mix::MixAnalyzer;
 use pitch::{nearest_note, scale_mask};
 use tune::Tuner;
@@ -42,6 +42,8 @@ pub struct Meters {
     pub tune_voiced: bool,
     /// Auto-Level: current ride in dB (+ = turned up), 0 when off
     pub lvl_ride: f32,
+    /// Smooth: deepest cut in dB (>= 0), 0 when off
+    pub sm_gr: f32,
 }
 
 /// Pitch of the tuned vocal for the stack layers, handed from [`VoxDsp::stage_mono`] to
@@ -140,6 +142,7 @@ pub struct VoxDsp {
     c2: Compressor,
     sat: Saturator,
     tone: ToneEq,
+    smooth: Suppressor,
     stacker: Stacker,
     dbl: Doubler,
     ducker: Ducker,
@@ -154,6 +157,7 @@ pub struct VoxDsp {
     en_c2: Enable,
     en_sat: Enable,
     en_tone: Enable,
+    en_smooth: Enable,
     dbl_on: bool,
     dly_on: bool,
     rev_on: bool,
@@ -197,6 +201,7 @@ impl VoxDsp {
             c2: Compressor::new(sr, CompStyle::Opto),
             sat: Saturator::new(sr),
             tone: ToneEq::new(sr),
+            smooth: Suppressor::new(sr),
             stacker: Stacker::new(sr),
             dbl: Doubler::new(sr),
             ducker: Ducker::new(sr),
@@ -211,6 +216,7 @@ impl VoxDsp {
             en_c2: Enable::new(sr, false),
             en_sat: Enable::new(sr, false),
             en_tone: Enable::new(sr, false),
+            en_smooth: Enable::new(sr, false),
             dbl_on: false,
             dly_on: false,
             rev_on: false,
@@ -247,6 +253,7 @@ impl VoxDsp {
         self.c2.reset();
         self.sat.reset();
         self.tone.reset();
+        self.smooth.reset();
         self.stacker.reset();
         self.dbl.reset();
         self.ducker.reset();
@@ -326,6 +333,9 @@ impl VoxDsp {
         });
         // the air exciter backs off while the de-esser works (esses are not squared into fizz)
         self.tone.set_air_duck(if self.en_ds.s.target() > 0.0 { self.ds.gain_reduction_db() } else { 0.0 });
+
+        self.en_smooth.set(s.smooth.enabled);
+        self.smooth.set(s.smooth.amount_pct / 100.0, s.smooth.sens_pct / 100.0);
 
         self.set_stack(s);
 
@@ -504,7 +514,7 @@ impl VoxDsp {
         vin
     }
 
-    /// Stage 2: gate, tune, EQ, de-esser, auto-level, compressors, saturation, tone ("Mid" slots
+    /// Stage 2: gate, tune, EQ, de-esser, auto-level, compressors, saturation, tone, resonance suppressor ("Mid" slots
     /// follow). `beat` is the mono sidechain (auto-level's beat follow). Also returns the pitch of
     /// the tuned vocal for the stack layers in `stage_space`.
     pub fn stage_mono(&mut self, mut x: f32, beat: f32) -> (f32, Voice) {
@@ -539,7 +549,8 @@ impl VoxDsp {
         x = stage!(self.en_c1, self.c1, x);
         x = stage!(self.en_c2, self.c2, x);
         x = stage!(self.en_sat, self.sat, x);
-        (stage!(self.en_tone, self.tone, x), voice)
+        x = stage!(self.en_tone, self.tone, x);
+        (stage!(self.en_smooth, self.smooth, x), voice)
     }
 
     /// Stage 3: stack, double, delay, reverb -> stereo ("Post" slots follow).
@@ -627,6 +638,7 @@ impl VoxDsp {
         self.meters.c1_gr = if self.en_c1.s.target() > 0.0 { self.c1.gain_reduction_db() } else { 0.0 };
         self.meters.c2_gr = if self.en_c2.s.target() > 0.0 { self.c2.gain_reduction_db() } else { 0.0 };
         self.meters.lim_gr = self.lim.gain_reduction_db();
+        self.meters.sm_gr = if self.en_smooth.s.target() > 0.0 { self.smooth.reduction_db() } else { 0.0 };
         self.meters.lvl_ride = if self.en_lvl.s.target() > 0.0 { self.rider.ride_db() } else { 0.0 };
         match (self.tune_active, self.tuner.display()) {
             (true, Some((note, cents))) => {
@@ -804,7 +816,9 @@ mod tests {
             let mut s = spec.settings;
             (s.stack.enabled, s.level.enabled, s.delay.throw_pct, s.reverb.throw_pct) = (false, false, 0.0, 0.0);
             (s.delay.mode, s.gate.breath_db, s.saturation.tone_hz) = (DelayMode::Normal, 0.0, 20000.0);
+            s.smooth.enabled = false;
             let mut t = s;
+            (t.smooth.amount_pct, t.smooth.sens_pct) = (100.0, 100.0);
             t.stack = StackS { enabled: false, semi1: -5.0, level1_pct: 90.0, pan1: 100.0, semi2: 3.0, level2_pct: 80.0, pan2: -100.0, in_key: false, hpf_hz: 900.0, lpf_hz: 3000.0, spread_ms: 2.0 };
             t.level = LevelS { enabled: false, target_db: -11.0, range_db: 12.0, fast: true, beat_follow_pct: 100.0 };
             if s.saturation.mode != SatType::Bitcrush {

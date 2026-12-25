@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.4.1-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.5-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.4.1-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.5-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,13 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.5
+
+- **Smooth** (in Tone & Air): zähmt schrille, pfeifende Stellen zwischen 1,8 und 12 kHz automatisch, nur solange sie herausstechen – ohne die Stimme dumpf zu machen
+- **Artist-Presets aufgefrischt**: Lucy-Presets mit leiser Oktave und Quinte aus dem Stack, Delay- und Hall-Throws am Phrasenende, BA$$ mit Fuzz, Smooth in allen Artist-Presets
+- **KI**: Claude kennt Smooth, im API-Modus gibt es jetzt Sonnet 5.6 und Opus 5.6
+- Alte Projekte klingen wie vorher, Smooth ist dort aus
 
 ## Neu in 1.4.1
 
@@ -61,7 +68,7 @@ Behoben:
 | **Comp 1 · FET** | schnell, fängt Spitzen ab |
 | **Comp 2 · Opto** | weich, macht die Lautstärke gleichmäßig |
 | **Sättigung** | Warm, Tape, Crunch, Fuzz oder Bitcrush, parallel mischbar |
-| **Tone & Air** | Bauch, Präsenz und Glanz · **Analog**: Obertöne wie ein analoger EQ |
+| **Tone & Air** | Bauch, Präsenz und Glanz · **Analog**: Obertöne wie ein analoger EQ · **Smooth** zähmt schrille Frequenzen |
 | **Double** | breite, leicht verstimmte Doppelung |
 | **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus · Reverse und Throw |
 | **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg · Throw |
@@ -82,7 +89,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.4.1-Windows.zip](release/VoxChain-AI-1.4.1-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.5-Windows.zip](release/VoxChain-AI-1.5-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -114,7 +121,7 @@ Alle zwölf Module stehen in Signal-Reihenfolge nebeneinander, jedes mit seinen 
 | **Kosten** | über dein Claude-Abo | getrennt abgerechnet, meist ein paar Cent pro Chain |
 | **Braucht** | nichts weiter | einen API-Key von [platform.claude.com](https://platform.claude.com) (⚙ → *API-Key*) |
 
-Im API-Modus wählst du unter ⚙ das Modell (Sonnet 5.5, Opus 5.5 oder Haiku 5.5) und ob Claude bei Artist-Wünschen kurz im Web recherchieren darf. Der API-Key liegt nur lokal auf deinem PC, nicht im FL-Projekt.
+Im API-Modus wählst du unter ⚙ das Modell (Sonnet 5.6, Opus 5.6 oder Haiku 5.5) und ob Claude bei Artist-Wünschen kurz im Web recherchieren darf. Der API-Key liegt nur lokal auf deinem PC, nicht im FL-Projekt.
 
 <details>
 <summary><b>Einstellungen ansehen</b></summary>
@@ -167,7 +174,7 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 flowchart TD
     IN([Vocal-Spur]) --> PRE[[Slot Pre]]
     PRE --> A["Gate → Tune → EQ → De-Esser"]
-    A --> B["Auto-Level → Comp 1 · FET → Comp 2 · Opto → Sättigung → Tone & Air"]
+    A --> B["Auto-Level → Comp 1 · FET → Comp 2 · Opto → Sättigung → Tone & Air → Smooth"]
     B --> MID[[Slot Mid]]
     MID --> C["Stack + Double → Delay + Hall"]
     C --> POST[[Slot Post]]
@@ -194,10 +201,10 @@ Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,79 µs pro Sample · **3,8 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 0,90 µs pro Sample · 4,3 % |
+| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,85 µs pro Sample · **4,1 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 0,99 µs pro Sample · 4,8 % |
 | Teuerste Module | Hall ≈ 0,21 µs · Tune ≈ 0,11 µs (mit Pitch/Formant ≈ 0,30 µs) pro Sample |
-| Neu in 1.4 | Stack mit 2 Stimmen ≈ 0,10 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · REC kostet so viel wie Tune |
+| Neu seit 1.4 | Stack mit 2 Stimmen ≈ 0,10 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · Smooth ≈ 0,06 µs · REC kostet so viel wie Tune |
 | Langsamster Block (99,9 %) | ≈ 90 µs (mit Analyse ≈ 175 µs) von 1333 µs Zeitbudget |
 | Speicher-Allokationen im Audio-Thread | **0**, auch am Ende einer Analyse |
 | Live-Spektrum | < 1 ns pro Sample im Audio-Thread · ≈ 20 µs pro Bild in der Oberfläche |

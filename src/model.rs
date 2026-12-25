@@ -328,6 +328,18 @@ pub struct LevelS {
     pub beat_follow_pct: f32,
 }
 
+/// Smooth: resonance suppressor after Tone & Air, turns down single harsh frequencies
+/// (1.8-12.6 kHz) while they stick out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SmoothS {
+    pub enabled: bool,
+    /// share of what sticks out that is removed (0..100 %, at most 12 dB at 100 %)
+    pub amount_pct: f32,
+    /// how little a frequency has to stick out to count (0..100 %)
+    pub sens_pct: f32,
+}
+
 /// Stack: two pitched copies of the vocal (octaves, fifths, harmonies), added in stereo before
 /// Double, Delay and Reverb.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -380,6 +392,7 @@ pub struct Settings {
     pub comp2: CompS,
     pub saturation: SatS,
     pub tone: ToneS,
+    pub smooth: SmoothS,
     pub stack: StackS,
     pub doubler: DoubleS,
     pub delay: DelayS,
@@ -604,6 +617,8 @@ pub mod ranges {
     /// 20 kHz = off
     pub const SAT_TONE: R = r(2000.0, 20000.0, 20000.0);
 
+    pub const SM_AMOUNT: R = r(0.0, 100.0, 50.0);
+    pub const SM_SENS: R = r(0.0, 100.0, 50.0);
     pub const LVL_TARGET: R = r(-30.0, -10.0, -18.0);
     pub const LVL_RANGE: R = r(0.0, 12.0, 6.0);
     pub const LVL_BEAT: R = r(0.0, 100.0, 0.0);
@@ -756,6 +771,7 @@ impl Default for Settings {
                 air_db: 0.0,
                 analog_pct: ANALOG.def,
             },
+            smooth: SmoothS { enabled: false, amount_pct: SM_AMOUNT.def, sens_pct: SM_SENS.def },
             stack: StackS {
                 enabled: false,
                 semi1: STK_SEMI.def,
@@ -824,7 +840,7 @@ macro_rules! module_default {
     };
 }
 
-module_default!(GateS => gate, TuneS => tune, EqS => eq, DeEssS => deesser, LevelS => level, CompS => comp1,
+module_default!(GateS => gate, TuneS => tune, EqS => eq, DeEssS => deesser, LevelS => level, SmoothS => smooth, CompS => comp1,
     SatS => saturation, ToneS => tone, StackS => stack, DoubleS => doubler, DelayS => delay, ReverbS => reverb,
     LimS => limiter);
 
@@ -879,6 +895,8 @@ impl Settings {
         s.deesser.freq_hz = DS_F.clamp(s.deesser.freq_hz);
         s.deesser.threshold_db = DS_THRESH.clamp(s.deesser.threshold_db);
         s.deesser.range_db = DS_RANGE.clamp(s.deesser.range_db);
+        s.smooth.amount_pct = SM_AMOUNT.clamp(s.smooth.amount_pct);
+        s.smooth.sens_pct = SM_SENS.clamp(s.smooth.sens_pct);
         s.level.target_db = LVL_TARGET.clamp(s.level.target_db);
         s.level.range_db = LVL_RANGE.clamp(s.level.range_db);
         s.level.beat_follow_pct = LVL_BEAT.clamp(s.level.beat_follow_pct);
@@ -1022,6 +1040,7 @@ mod tests {
         for s in [old.settings, Settings::default()] {
             assert_eq!(s.gate.breath_db, 0.0);
             assert!(!s.tune.rec && s.tune.reference_cents == 0.0);
+            assert!(!s.smooth.enabled, "older projects have no resonance suppressor");
             assert!(!s.deesser.relative, "older projects keep the absolute threshold");
             assert_eq!(s.level, LevelS { enabled: false, target_db: -18.0, range_db: 6.0, fast: false, beat_follow_pct: 0.0 });
             assert_eq!((s.saturation.bits, s.saturation.rate_hz, s.saturation.tone_hz), (8.0, 8000.0, 20000.0));

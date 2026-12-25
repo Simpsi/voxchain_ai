@@ -27,8 +27,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Models offered in the settings, with (input, output) USD per million tokens for the
 /// cost estimate shown after each request.
 pub const MODELS: &[(&str, &str, f64, f64)] = &[
-    ("claude-sonnet-5-5", "Sonnet 5.5 (empfohlen)", 2.0, 10.0),
-    ("claude-opus-5-5", "Opus 5.5 (beste Qualität)", 4.0, 20.0),
+    ("claude-sonnet-5-6", "Sonnet 5.6 (empfohlen)", 2.0, 10.0),
+    ("claude-opus-5-6", "Opus 5.6 (beste Qualität)", 4.0, 20.0),
     ("claude-haiku-5-5", "Haiku 5.5 (schnell & günstig)", 0.10, 0.50),
 ];
 
@@ -203,9 +203,7 @@ impl Config {
                 };
             }
         };
-        if !MODELS.iter().any(|m| m.0 == c.model) {
-            c.model = MODELS[0].0.to_string();
-        }
+        c.model = current_model(&c.model).to_string();
         c.ui_zoom = sane_zoom(c.ui_zoom);
         if !c.api_key_protected.is_empty() {
             match unprotect_secret(&c.api_key_protected) {
@@ -564,7 +562,7 @@ impl AiJob {
 pub const SYSTEM_PROMPT: &str = r#"You are the built-in mix engineer of "VoxChain AI", an all-in-one vocal plugin running inside FL Studio. The user (usually a rapper/singer producing their own songs, often writing in German) tells you what they want to hear: an artist or song to sound like, a genre, a vibe, or a problem ("zu viel Zischen", "mehr Hall"). You answer by calling the set_vocal_chain tool once with a complete configuration of the plugin. Calling the tool applies the settings instantly.
 
 SIGNAL FLOW (fixed order, mono vocal core, stereo effects):
-input_gain -> gate (with de-breath) -> tune -> eq (clean-up) -> deesser -> level (Auto-Level rider) -> comp1 (FET, fast) -> comp2 (opto, smooth) -> saturation -> tone (low shelf, presence, air) -> stack (pitched layers) -> doubler -> delay + reverb (parallel, delay also feeds the reverb a little) -> output_gain -> limiter. The stack layers skip the doubler but feed delay and reverb.
+input_gain -> gate (with de-breath) -> tune -> eq (clean-up) -> deesser -> level (Auto-Level rider) -> comp1 (FET, fast) -> comp2 (opto, smooth) -> saturation -> tone (low shelf, presence, air) -> smooth (resonance suppressor) -> stack (pitched layers) -> doubler -> delay + reverb (parallel, delay also feeds the reverb a little) -> output_gain -> limiter. The stack layers skip the doubler but feed delay and reverb.
 
 LEVEL REFERENCE: Thresholds are absolute dBFS measured after input_gain. Assume the vocal arrives with active RMS around -18 dBFS and peaks around -8 to -6 dBFS unless an input analysis says otherwise. The analysis measures the vocal AFTER the input gain that was active while it ran (stated in the analysis), so set input_gain_db = that gain + (-18 - measured active RMS), e.g. gain +6 dB and active RMS -21 dBFS -> +9 dB (the analysis also states the result). The noise floor moves by the same change: set the gate from the shifted floor and the compressor/de-esser thresholds relative to the normalised level. With no analysis keep the current input_gain_db and use thresholds that fit the reference level.
 
@@ -583,6 +581,7 @@ MODULE GUIDE (typical values, go outside them when a style calls for it):
 - delay: sync is a note value relative to the FL Studio tempo ("free" uses time_ms). mix_pct 8-25 typical, 30-45 for washed effects. feedback_pct 20-45. pingpong for width. hpf 200-500 and lpf 3000-8000 keep echoes behind the vocal. duck_pct 30-70 keeps the lead clear (echoes bloom in the gaps). throw_pct: at phrase ends the echoes un-duck and the feedback rises for throw_beats (a delay throw on the last word): 40-80 % with throw_beats 1-2 for melodic/emotional phrases, else 0. mode "reverse" (reversed echoes) is a special effect for intros, outros or single lines; normally "normal".
 - reverb: size_pct 15-35 room, 40-70 plate/medium hall, 75-100 big hall/ambient. decay_s 0.6-1.5 tight, 1.8-3.5 lush, 4-10 ambient/ethereal. predelay_ms 10-40 keeps words clear. damping_hz 5000-9000 (lower = darker). hpf 200-500. mix_pct 8-18 typical, 20-40 dreamy/ethereal. width_pct 80-100. duck_pct 0-40. throw_pct: after phrases the reverb un-ducks and its tail grows for delay.throw_beats: 30-70 for ballads, else 0.
 - output_gain_db: trim right before the limiter, so the limiter ceiling always holds. Keep the chain roughly level-neutral (about as loud as the unprocessed vocal): when makeup gain, saturation drive or limiter drive add a lot of loudness, lower output_gain_db (heavy chains typ. -2..-6 dB). To bring the vocal forward use comp makeup and moderate limiter drive; a large positive output_gain_db only pushes the vocal harder into the limiter.
+- smooth: tames harsh, whistling frequencies (hard tuning, strong presence/air, distortion, cheap mics) without dulling the rest. amount_pct 30-60, sens_pct 40-60; use it for bright, distorted or pitched-up vocals and when the user says "harsch", "schrill", "scharf"; off for dark or lo-fi sounds. It does not replace the deesser.
 - limiter: final peak safety, ceiling_db -1.0 (keep between -1.5 and -0.3), drive_db 0-6 for density/loudness, release_ms 30-120.
 Every module has "enabled". Disabled modules keep their values but are bypassed. Fill in sensible values for disabled modules too.
 
@@ -599,7 +598,7 @@ BEAT FITTING: If the input analysis contains a BEAT section, use it so the vocal
 - mention briefly in the explanation what you adjusted for the beat (e.g. level, presence frequency, key).
 
 OWN PLUGINS: If the message contains <own_plugins>, the user also owns these plugins in FL Studio and wants you to use them where they help.
-- VoxChain stays the core. Add an own plugin only when (a) the user asks for it or for a plugin type they own ("mit meinem Auto-Tune", "nimm Valhalla"), (b) it does something VoxChain cannot (vocoder, harmonizer/extra voices, creative modulation, stutter/gate effects, multiband or dynamic resonance control; pitch and formant shifting VoxChain's tune module does itself), or (c) it is a clearly better fit for the requested sound. At most 4.
+- VoxChain stays the core. Add an own plugin only when (a) the user asks for it or for a plugin type they own ("mit meinem Auto-Tune", "nimm Valhalla"), (b) it does something VoxChain cannot (vocoder, harmonizer/extra voices, creative modulation, stutter/gate effects, multiband dynamics; pitch and formant shifting VoxChain's tune module does itself, resonance control its smooth module), or (c) it is a clearly better fit for the requested sound. At most 4.
 - Use only names from the list, spelled exactly as listed. Never use plugins the user does not own; if one would help, mention it in the explanation instead.
 - If an own plugin takes over a VoxChain module, set that module's enabled to false and name the module in "replaces" (otherwise "none").
 - slot: "before" = mixer insert slot above VoxChain on the same track (processed first, e.g. pitch correction, clean-up), "after" = slot below VoxChain (processed after VoxChain's limiter, e.g. creative effects), "pre"/"mid"/"post" = VoxChain's own slots (see VOXCHAIN SLOTS). They are inserts, not sends: set wet/dry mixes accordingly.
@@ -788,6 +787,17 @@ pub fn tool_schema() -> Value {
                         ("air_hz", num("air shelf 5000..20000 Hz")),
                         ("air_db", num("air shelf gain -6..15 dB")),
                         ("analog_pct", num("0..100 %: harmonics on boosts like an analog EQ (low shelf warmth, presence bite, air sheen); 0 = clean")),
+                    ],
+                ),
+            ),
+            (
+                "smooth",
+                obj(
+                    "resonance suppressor after the tone EQ: dynamically cuts harsh frequencies (1.8-12.6 kHz) that stick out",
+                    vec![
+                        ("enabled", boolean("module on/off")),
+                        ("amount_pct", num("0..100 %: share of the resonance removed, max 12 dB at 100 (typ. 30-60)")),
+                        ("sens_pct", num("0..100 %: how little has to stick out (typ. 40-60)")),
                     ],
                 ),
             ),
@@ -1047,7 +1057,7 @@ pub fn build_body(req: &AiRequest, web_search: bool, messages: &[Value]) -> Valu
 // ---------------------------------------------------------------------------------------------
 
 const APP_RULES: &str = r#"SO FUNKTIONIERT DAS PLUGIN
-Signalfluss (feste Reihenfolge, Mono-Vocal, Effekte stereo): input_gain → gate → tune → eq → deesser → level → comp1 (FET, schnell) → comp2 (Opto, weich) → saturation → tone → stack (ohne Doubler, aber in Delay/Hall) → doubler → delay + reverb (parallel) → output_gain → limiter.
+Signalfluss (feste Reihenfolge, Mono-Vocal, Effekte stereo): input_gain → gate → tune → eq → deesser → level → comp1 (FET, schnell) → comp2 (Opto, weich) → saturation → tone → smooth → stack (ohne Doubler, aber in Delay/Hall) → doubler → delay + reverb (parallel) → output_gain → limiter.
 Pegel: Thresholds sind absolute dBFS nach input_gain. Ohne Analyse annehmen: aktive Vocals ca. -18 dBFS RMS, Peaks -8…-6 dBFS, und input_gain_db wie in der aktuellen Chain lassen. Die Analyse misst NACH dem Input-Gain, der dabei aktiv war (steht in der Analyse): neuer input_gain_db = Gain bei der Analyse + (-18 - gemessener aktiver RMS), z. B. Gain +6, RMS -21 → +9 (das Ergebnis steht auch in der Analyse). Der Rauschteppich verschiebt sich um dieselbe Änderung – das Gate danach setzen.
 
 WERTE (Einheit, erlaubter Bereich, typisch)
@@ -1060,6 +1070,7 @@ WERTE (Einheit, erlaubter Bereich, typisch)
 - comp2 (Opto): threshold_db -60…0, ratio 1…10, attack_ms 1…100, release_ms 30…3000, makeup_db -6…24, mix_pct 0…100 (2-4 dB Reduktion)
 - saturation: mode "warm"/"tape"/"crunch"/"fuzz"/"bitcrush" (fuzz = schiefer Hard-Clip, bitcrush = Lo-Fi; für Rage/Digicore/Hyperpop, mix_pct dann 25-50), drive_db 0…30 (3-8 dezent, 10-18 deutlich), mix_pct 0…100, bits 4…16 / rate_hz 2000…24000 (bitcrush), tone_hz 2000…20000 (Tiefpass, 20000 = aus)
 - tone: low_hz 50…500 / low_db -12…12, presence_hz 1000…8000 / presence_db -12…12 / presence_q 0.3…4, air_hz 5000…20000 / air_db -6…15, analog_pct 0…100 (Obertöne auf Anhebungen: Low-Shelf Wärme, Präsenz Biss, Air Glanz; 20-40 dezent, 40-60 warm/vintage)
+- smooth (zähmt schrille Frequenzen 1,8-12 kHz automatisch): amount_pct 0…100 (30-60), sens_pct 0…100 (40-60); an bei hellen, verzerrten oder hochgepitchten Vocals und bei „schrill/scharf“
 - stack (Pitch-Layer): semi1/semi2 -12…12, level1_pct/level2_pct 0…100, pan1/pan2 -100…100, in_key (rastet auf Tune-Key/Scale), hpf_hz 80…1000, lpf_hz 2000…20000, spread_ms 0…40. Digicore: +12 und/oder +7 mit in_key, 20-45 %, weit gepannt, hpf 200-300; clean/Rap: aus.
 - doubler: amount_pct 0…100, width_pct 0…100, delay_ms 5…45, detune_cents 0…30
 - delay: sync "free"/"1/2"/"1/4"/"1/4D"/"1/4T"/"1/8"/"1/8D"/"1/8T"/"1/16" (D = punktiert, T = Triole), time_ms 10…2000 (wirkt nur bei free, trotzdem immer eine Zahl), feedback_pct 0…95, mix_pct 0…100 (typ. 8-25), pingpong true/false, hpf_hz 20…2000, lpf_hz 1000…20000, duck_pct 0…100, mode "normal"/"reverse" (reverse nur für Intros/Outros), throw_pct 0…100 (Throw am Phrasenende; 40-80 bei melodischen/emotionalen Parts), throw_beats 0.5…4 (1-2)
@@ -1953,6 +1964,7 @@ fn run_request_at(req: &AiRequest, cancel: &Cancel, url: &str) -> Result<AiOutco
                 continue_paused_turn(&mut messages, content);
                 continue;
             }
+            "schema_enforcement_failed" => return Err("Claudes Antwort war unbrauchbar – nochmal versuchen.".into()),
             "refusal" => {
                 return Err(if text_acc.is_empty() { "Claude hat die Anfrage abgelehnt.".into() } else { text_acc });
             }
@@ -1970,6 +1982,17 @@ fn run_request_at(req: &AiRequest, cancel: &Cancel, url: &str) -> Result<AiOutco
         }
     }
     Err("Zu viele Runden ohne Ergebnis – bitte nochmal versuchen.".into())
+}
+
+/// The offered model for a saved choice: itself, the same family's newer version, or the default.
+fn current_model(saved: &str) -> &'static str {
+    let family = |id: &str| id.split('-').nth(1).unwrap_or("").to_string();
+    MODELS
+        .iter()
+        .find(|m| m.0 == saved)
+        .or_else(|| MODELS.iter().find(|m| family(m.0) == family(saved)))
+        .unwrap_or(&MODELS[0])
+        .0
 }
 
 /// Snap a stored UI size to the nearest offered one (1.0 for garbage).
@@ -2063,7 +2086,7 @@ mod tests {
         assert_eq!(text, "Klar, hier ist deine Chain.");
         let mut u = Usage::default();
         u.add(&resp["usage"]);
-        let c = u.cost("claude-sonnet-5-5");
+        let c = u.cost("claude-sonnet-5-6");
         assert!(c > 0.0 && c < 0.05, "{c}");
     }
 
@@ -2234,7 +2257,7 @@ mod tests {
         let p = build_app_prompt(&req);
         assert!(p.contains("lucy bedroque") && p.contains("140.0 BPM") && p.contains("\"reverb\""));
         // 1.4: about 12.4 kB, the chain has three more modules (level, stack, new fields)
-        assert!(p.len() < 13000, "prompt too long: {}", p.len());
+        assert!(p.len() < 13500, "prompt too long: {}", p.len());
     }
 
     #[test]
@@ -2348,7 +2371,12 @@ mod tests {
             voice_profile: None,
         };
         let body = build_body(&req, true, &[json!({"role": "user", "content": build_user_message(&req)})]);
-        assert_eq!(body["model"], "claude-sonnet-5-5");
+        assert_eq!(body["model"], "claude-sonnet-5-6");
+        // a saved choice moves to the same family's current model
+        assert_eq!(current_model("claude-opus-5-5"), "claude-opus-5-6");
+        assert_eq!(current_model("claude-sonnet-5-5"), "claude-sonnet-5-6");
+        assert_eq!(current_model("claude-haiku-5-5"), "claude-haiku-5-5");
+        assert_eq!(current_model("gpt"), "claude-sonnet-5-6");
         assert_eq!(body["tools"][0]["type"], "web_search_20250305");
         assert_eq!(body["tools"][1]["name"], TOOL_NAME);
         assert_eq!(body["tools"][1]["strict"], true);
@@ -2484,7 +2512,7 @@ mod tests {
         let modes = |m: &str| p[m]["properties"]["mode"]["enum"].clone();
         assert_eq!(modes("saturation"), json!(["warm", "tape", "crunch", "fuzz", "bitcrush"]));
         assert_eq!(modes("delay"), json!(["normal", "reverse"]));
-        for (m, k) in [("tune", "rec"), ("tune", "reference_cents"), ("gate", "breath_db"), ("level", "beat_follow_pct"), ("stack", "in_key"), ("saturation", "tone_hz"), ("delay", "throw_beats"), ("reverb", "throw_pct")] {
+        for (m, k) in [("tune", "rec"), ("tune", "reference_cents"), ("gate", "breath_db"), ("level", "beat_follow_pct"), ("smooth", "sens_pct"), ("stack", "in_key"), ("saturation", "tone_hz"), ("delay", "throw_beats"), ("reverb", "throw_pct")] {
             assert!(p[m]["properties"].get(k).is_some(), "{m}.{k}");
         }
         for rule in ["rec (low-latency monitoring mode for recording) is always false", "reference_cents to beat_tuning_cents, rounded", "harmonic_minor when the beat scale says so", "semi +12 and/or +7 with in_key on", "40-80 % with throw_beats 1-2", "keep fuzz/bitcrush moderate", "target_db about -18"] {

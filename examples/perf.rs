@@ -226,6 +226,9 @@ fn main() {
         s.stack.level2_pct = 60.0;
         cases.push(("tune+stack 2 layers", s));
         let mut s = base();
+        s.smooth.enabled = true;
+        cases.push(("smooth", s));
+        let mut s = base();
         s.level.enabled = true;
         s.level.beat_follow_pct = 50.0;
         cases.push(("auto-level", s));

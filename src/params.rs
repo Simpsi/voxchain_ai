@@ -235,6 +235,12 @@ pub struct VoxParams {
     #[id = "ds_rel"]
     pub ds_relative: BoolParam,
 
+    #[id = "sm_on"]
+    pub sm_on: BoolParam,
+    #[id = "sm_amount"]
+    pub sm_amount: FloatParam,
+    #[id = "sm_sens"]
+    pub sm_sens: FloatParam,
     #[id = "lvl_on"]
     pub lvl_on: BoolParam,
     #[id = "lvl_target"]
@@ -449,6 +455,9 @@ impl Default for VoxParams {
             ds_range: p_db("De-Ess Range", DS_RANGE),
             ds_relative: BoolParam::new("De-Ess Relative", d.deesser.relative),
 
+            sm_on: BoolParam::new("Smooth On", d.smooth.enabled),
+            sm_amount: p_pct("Smooth Amount", SM_AMOUNT, d.smooth.amount_pct),
+            sm_sens: p_pct("Smooth Sensitivity", SM_SENS, d.smooth.sens_pct),
             lvl_on: BoolParam::new("Auto-Level On", d.level.enabled),
             lvl_target: p_db("Auto-Level Target", LVL_TARGET),
             lvl_range: p_db("Auto-Level Range", LVL_RANGE),
@@ -639,6 +648,9 @@ param_map! {
     ds_thresh => deesser.threshold_db;
     ds_range => deesser.range_db;
     ds_relative => deesser.relative;
+    sm_on => smooth.enabled;
+    sm_amount => smooth.amount_pct;
+    sm_sens => smooth.sens_pct;
     lvl_on => level.enabled;
     lvl_target => level.target_db;
     lvl_range => level.range_db;
@@ -745,7 +757,7 @@ mod tests {
 
     #[test]
     fn new_parameters_round_trip() {
-        use crate::model::{DelayMode, LevelS, SatType, StackS};
+        use crate::model::{DelayMode, LevelS, SatType, SmoothS, StackS};
         // every parameter added since 1.4 reaches its field and keeps its value through the
         // normalized value the host stores
         let p = VoxParams::default();
@@ -754,6 +766,7 @@ mod tests {
         s.tune.rec = true;
         s.tune.reference_cents = -23.0;
         s.deesser.relative = true;
+        s.smooth = SmoothS { enabled: true, amount_pct: 70.0, sens_pct: 35.0 };
         s.level = LevelS { enabled: true, target_db: -14.0, range_db: 9.0, fast: true, beat_follow_pct: 40.0 };
         s.saturation.mode = SatType::Bitcrush;
         s.saturation.bits = 6.5;
@@ -779,7 +792,7 @@ mod tests {
         assert_eq!(
             p.changed_by(&s),
             vec![
-                "gate_breath", "tune_rec", "tune_ref", "ds_relative", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
+                "gate_breath", "tune_rec", "tune_ref", "ds_relative", "sm_on", "sm_amount", "sm_sens", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
                 "sat_bits", "sat_rate", "sat_tone", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
                 "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
             ]
@@ -792,6 +805,8 @@ mod tests {
         for (a, b) in [
             (back.gate.breath_db, s.gate.breath_db),
             (back.tune.reference_cents, s.tune.reference_cents),
+            (back.smooth.amount_pct, s.smooth.amount_pct),
+            (back.smooth.sens_pct, s.smooth.sens_pct),
             (back.level.target_db, s.level.target_db),
             (back.level.range_db, s.level.range_db),
             (back.level.beat_follow_pct, s.level.beat_follow_pct),
@@ -813,7 +828,7 @@ mod tests {
         ] {
             assert!(close(a, b), "{a} != {b}");
         }
-        assert!(back.deesser.relative && back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
+        assert!(back.smooth.enabled && back.deesser.relative && back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
         assert_eq!((back.saturation.mode, back.delay.mode), (SatType::Bitcrush, DelayMode::Reverse));
         // REC changes the latency: like Tune On, not automatable
         assert!(p.tune_rec.flags().contains(ParamFlags::NON_AUTOMATABLE));

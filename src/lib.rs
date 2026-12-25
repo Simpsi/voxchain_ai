@@ -43,6 +43,8 @@ pub struct Shared {
     pub tune_voiced: AtomicBool,
     /// Auto-Level: current ride in dB (+ = turned up), 0 when off
     pub lvl_ride: AtomicF32,
+    /// Smooth: deepest cut in dB (>= 0), 0 when off
+    pub sm_gr: AtomicF32,
     pub tempo: AtomicF32,
     pub sample_rate: AtomicF32,
     pub latency: AtomicU32,
@@ -79,6 +81,7 @@ impl Default for Shared {
             tune_cents: AtomicF32::new(0.0),
             tune_voiced: AtomicBool::new(false),
             lvl_ride: AtomicF32::new(0.0),
+            sm_gr: AtomicF32::new(0.0),
             tempo: AtomicF32::new(120.0),
             sample_rate: AtomicF32::new(44100.0),
             latency: AtomicU32::new(0),
@@ -107,7 +110,7 @@ pub struct VoxChain {
     slots_fresh: bool,
     hooks: Option<nice_plug::wrapper::vst3::Vst3HostHooks>,
     /// meter state at the last repaint request (only repaint when something visible changed)
-    last_meters: [i16; 13],
+    last_meters: [i16; 14],
     repaint_wait: u32,
     editor_state: Arc<EguiEditorState>,
     repaint: RepaintNotifier,
@@ -171,7 +174,7 @@ impl Default for VoxChain {
             repaint,
             job: ai::AiJob::default(),
             scratch: Box::default(),
-            last_meters: [i16::MIN; 13],
+            last_meters: [i16::MIN; 14],
             repaint_wait: 0,
             #[cfg(feature = "test-hooks")]
             beat_thru: std::env::var_os("VOXCHAIN_TEST_BEAT_THRU").is_some(),
@@ -467,6 +470,7 @@ impl Plugin for VoxChain {
         sh.tune_cents.store(m.tune_cents, Ordering::Relaxed);
         sh.tune_voiced.store(m.tune_voiced, Ordering::Relaxed);
         sh.lvl_ride.store(m.lvl_ride, Ordering::Relaxed);
+        sh.sm_gr.store(m.sm_gr, Ordering::Relaxed);
 
         // analysis progress / result
         let (prog, vsec, bsec) = dsp.analysis_progress();
@@ -499,6 +503,7 @@ impl Plugin for VoxChain {
                 sh.tune_voiced.load(Ordering::Relaxed) as i16,
                 (sh.analysis_progress.load(Ordering::Relaxed) * 200.0) as i16,
                 (sh.lvl_ride.load(Ordering::Relaxed) * 4.0) as i16,
+                (sh.sm_gr.load(Ordering::Relaxed) * 4.0) as i16,
             ];
             // otherwise ~4 times a second (tempo, latency, slot changes)
             let slow = (0.25 * self.shared.sample_rate.load(Ordering::Relaxed) / n.max(1) as f32) as u32;
