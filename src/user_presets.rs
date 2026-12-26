@@ -69,7 +69,12 @@ pub fn list_in(dir: &Path) -> Vec<UserPreset> {
 /// edited by hand) or unusable get the defaults instead of hiding the whole preset.
 fn parse_preset(text: &str) -> Option<UserPreset> {
     let v: serde_json::Value = serde_json::from_str(crate::ai::strip_bom(text)).ok()?;
-    let (pasted, applied) = crate::ai::chain_from_value(&v, &ChainSpec::default()).ok()?;
+    let (pasted, applied) = crate::ai::chain_from_value(&v, &{
+        // files from before 1.4.1 lack this and were made with the absolute threshold
+        let mut base = ChainSpec::default();
+        base.settings.deesser.relative = false;
+        base
+    }).ok()?;
     let named = v.get("name").and_then(|n| n.as_str()).is_some_and(|n| !n.trim().is_empty());
     if applied == 0 && !named {
         return None;

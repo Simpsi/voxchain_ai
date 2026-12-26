@@ -1,7 +1,7 @@
 //! Host-visible parameters (automatable in FL Studio) and their mapping to [`Settings`].
 
 use crate::dsp::analyzer::AnalysisResult;
-use crate::model::{ranges::*, DelayMode, DelaySync, Key, SatType, Scale, Settings, Slope, R};
+use crate::model::{ranges::*, AnalogType, DelayMode, DelaySync, Key, SatType, Scale, Settings, Slope, R};
 use nice_plug::prelude::*;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -223,6 +223,8 @@ pub struct VoxParams {
     pub mid_q: FloatParam,
     #[id = "eq_ana"]
     pub eq_analog: FloatParam,
+    #[id = "eq_anat"]
+    pub eq_analog_type: EnumParam<AnalogType>,
 
     #[id = "ds_on"]
     pub ds_on: BoolParam,
@@ -315,6 +317,8 @@ pub struct VoxParams {
     pub air_gain: FloatParam,
     #[id = "tone_ana"]
     pub tone_analog: FloatParam,
+    #[id = "tone_anat"]
+    pub tone_analog_type: EnumParam<AnalogType>,
 
     #[id = "stk_on"]
     pub stk_on: BoolParam,
@@ -448,6 +452,7 @@ impl Default for VoxParams {
             mid_gain: p_db("Mid Gain", MID_G),
             mid_q: p_skew("Mid Q", BELL_Q, d.eq.mid_q, "", 2),
             eq_analog: p_pct("EQ Analog", ANALOG, d.eq.analog_pct),
+            eq_analog_type: EnumParam::new("EQ Analog Type", d.eq.analog_type),
 
             ds_on: BoolParam::new("De-Esser On", d.deesser.enabled),
             ds_freq: p_hz("De-Ess Freq", DS_F),
@@ -497,6 +502,7 @@ impl Default for VoxParams {
             air_freq: p_hz("Air Freq", AIR_F),
             air_gain: p_db("Air Gain", AIR_G),
             tone_analog: p_pct("Tone Analog", ANALOG, d.tone.analog_pct),
+            tone_analog_type: EnumParam::new("Tone Analog Type", d.tone.analog_type),
 
             stk_on: BoolParam::new("Stack On", d.stack.enabled),
             stk1_semi: p_interval("Stack 1 Interval", STK_SEMI),
@@ -643,6 +649,7 @@ param_map! {
     mid_gain => eq.mid_db;
     mid_q => eq.mid_q;
     eq_analog => eq.analog_pct;
+    eq_analog_type => eq.analog_type;
     ds_on => deesser.enabled;
     ds_freq => deesser.freq_hz;
     ds_thresh => deesser.threshold_db;
@@ -686,6 +693,7 @@ param_map! {
     air_freq => tone.air_hz;
     air_gain => tone.air_db;
     tone_analog => tone.analog_pct;
+    tone_analog_type => tone.analog_type;
     stk_on => stack.enabled;
     stk1_semi => stack.semi1;
     stk1_level => stack.level1_pct;
@@ -757,7 +765,7 @@ mod tests {
 
     #[test]
     fn new_parameters_round_trip() {
-        use crate::model::{DelayMode, LevelS, SatType, SmoothS, StackS};
+        use crate::model::{AnalogType, DelayMode, LevelS, SatType, SmoothS, StackS};
         // every parameter added since 1.4 reaches its field and keeps its value through the
         // normalized value the host stores
         let p = VoxParams::default();
@@ -765,7 +773,8 @@ mod tests {
         s.gate.breath_db = 9.0;
         s.tune.rec = true;
         s.tune.reference_cents = -23.0;
-        s.deesser.relative = true;
+        s.deesser.relative = false;
+        (s.eq.analog_type, s.tone.analog_type) = (AnalogType::Iron, AnalogType::Iron);
         s.smooth = SmoothS { enabled: true, amount_pct: 70.0, sens_pct: 35.0 };
         s.level = LevelS { enabled: true, target_db: -14.0, range_db: 9.0, fast: true, beat_follow_pct: 40.0 };
         s.saturation.mode = SatType::Bitcrush;
@@ -792,8 +801,8 @@ mod tests {
         assert_eq!(
             p.changed_by(&s),
             vec![
-                "gate_breath", "tune_rec", "tune_ref", "ds_relative", "sm_on", "sm_amount", "sm_sens", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
-                "sat_bits", "sat_rate", "sat_tone", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
+                "gate_breath", "tune_rec", "tune_ref", "eq_analog_type", "ds_relative", "sm_on", "sm_amount", "sm_sens", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
+                "sat_bits", "sat_rate", "sat_tone", "tone_analog_type", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
                 "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
             ]
         );
@@ -828,7 +837,8 @@ mod tests {
         ] {
             assert!(close(a, b), "{a} != {b}");
         }
-        assert!(back.smooth.enabled && back.deesser.relative && back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
+        assert_eq!((back.eq.analog_type, back.tone.analog_type), (AnalogType::Iron, AnalogType::Iron));
+        assert!(back.smooth.enabled && !back.deesser.relative && back.tune.rec && back.level.enabled && back.level.fast && b.enabled && !b.in_key);
         assert_eq!((back.saturation.mode, back.delay.mode), (SatType::Bitcrush, DelayMode::Reverse));
         // REC changes the latency: like Tune On, not automatable
         assert!(p.tune_rec.flags().contains(ParamFlags::NON_AUTOMATABLE));

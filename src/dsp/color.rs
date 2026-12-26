@@ -146,9 +146,29 @@ impl Svf {
 // "Analog" harmonics for boosting EQ bands
 // ---------------------------------------------------------------------------------------------
 
-/// Level (peak) of a band's boost at which the harmonic mix is exactly as designed: about what
-/// a few dB of boost add to a vocal at -18 dBFS.
-const HARM_REF: f32 = 0.02;
+/// Level of the whole voice (RMS) at which the harmonic mix is exactly as designed: singing at
+/// about -20 dBFS.
+const HARM_REF: f32 = 0.1;
+
+/// Which stage colours the boosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnalogKind {
+    /// mostly 2nd harmonics: an octave above, warm and open
+    #[default]
+    Tube,
+    /// mostly 3rd harmonics, denser and with more weight in the lows
+    Iron,
+}
+
+/// How strongly a boost feeds the harmonics, relative to what the band really adds: 1 at 6 dB,
+/// more for small boosts and less for big ones, so 2 dB are audible and 12 dB don't take over.
+fn boost_feed(db: f32) -> f32 {
+    if db <= 0.0 {
+        return 0.0;
+    }
+    let add = |db: f32| 10f32.powf(db / 20.0) - 1.0;
+    (db / 6.0).sqrt() * add(6.0) / add(db.max(0.1))
+}
 
 /// Untouched up to ±1.2, then a soft knee to ±1.6: keeps the polynomials in range on
 /// transients without bending normal signals (which would leak back into the band).
@@ -163,11 +183,49 @@ fn soft_limit(u: f32) -> f32 {
     (1.2 + 0.4 * t).copysign(u)
 }
 
+/// One harmonic order: its high-pass and its polarity. The overtones a voice already has sit at
+/// the same frequencies; a harmonic that arrives in opposite phase would thin them out. So the
+/// polarity follows the voice: whenever adding it would cost energy, it is turned over.
+#[derive(Clone, Copy)]
+struct Order {
+    hp: [Biquad; 2],
+    /// running product with the dry signal, and own energy
+    corr: f32,
+    pow: f32,
+    want: f32,
+    sign: f32,
+}
+
+impl Order {
+    fn new() -> Self {
+        Self { hp: [Biquad::default(); 2], corr: 0.0, pow: 0.0, want: 1.0, sign: 1.0 }
+    }
+
+    fn reset(&mut self) {
+        self.hp.iter_mut().for_each(|b| b.reset());
+        (self.corr, self.pow) = (0.0, 0.0);
+        self.sign = self.want;
+    }
+
+    #[inline]
+    fn process(&mut self, h: f32, dry: f32, slow: f32, flip: f32) -> f32 {
+        let y = self.hp[0].process(h);
+        let y = self.hp[1].process(y);
+        self.corr += (y * dry - self.corr) * slow;
+        self.pow += (y * y - self.pow) * slow;
+        if self.want * self.corr < -0.25 * self.pow - 1e-12 {
+            self.want = -self.want;
+        }
+        self.sign += (self.want - self.sign) * flip;
+        y * self.sign
+    }
+}
+
 /// Harmonics for one boosting band, the way the tube or transformer stage of an analog EQ
 /// colours a boost: what the band adds is turned into 2nd and 3rd harmonics (Chebyshev
 /// polynomials of the signal normalised to its own level) and only what lies above the band is
-/// mixed in. Cuts never make harmonics. The amount follows the level like a real stage (2nd
-/// harmonics grow with the square of the level), so breaths and room noise get almost none.
+/// mixed in. Cuts never make harmonics. The amount follows the level of the whole voice, so
+/// dark voices get their share while breaths and room noise get almost none.
 #[derive(Clone, Copy)]
 struct Harmonics {
     sr: f32,
@@ -176,10 +234,14 @@ struct Harmonics {
     glide: f32,
     k2: f32,
     k3: f32,
+    /// peak level of the band
     env: f32,
     att: f32,
     rel: f32,
-    hp: [Biquad; 2],
+    slow: f32,
+    flip: f32,
+    second: Order,
+    third: Order,
     /// Low-pass the sources (2nd harmonics only from below 0.22 fs, 3rd from below 0.15 fs) so
     /// the products stay below Nyquist; off where the source is band-limited already.
     band_limit: bool,
@@ -189,17 +251,21 @@ struct Harmonics {
 
 impl Harmonics {
     fn new(sr: f32, band_limit: bool) -> Self {
+        let c = |s: f32| 1.0 - (-1.0 / (s * sr)).exp();
         Self {
             sr,
             target: 0.0,
             gain: 0.0,
-            glide: 1.0 - (-1.0 / (0.010 * sr)).exp(),
+            glide: c(0.010),
             k2: 0.0,
             k3: 0.0,
             env: 0.0,
-            att: 1.0 - (-1.0 / (0.002 * sr)).exp(),
-            rel: 1.0 - (-1.0 / (0.040 * sr)).exp(),
-            hp: [Biquad::default(); 2],
+            att: c(0.0005),
+            rel: c(0.040),
+            slow: c(0.050),
+            flip: c(0.015),
+            second: Order::new(),
+            third: Order::new(),
             band_limit,
             lp2: Lp2::new(sr, 0.22 * sr),
             lp3: Lp2::new(sr, 0.15 * sr),
@@ -214,8 +280,10 @@ impl Harmonics {
         // the 3rd harmonics of a band near the top would fold back below Nyquist: fade them out
         self.k3 = k3 * ((0.4 * sr - 3.0 * center_hz) / (0.1 * sr)).clamp(0.0, 1.0);
         let f = above_hz.min(sr * 0.45);
-        self.hp[0].set(Coeffs::highpass(sr, f, BUTTER4_Q[0]));
-        self.hp[1].set(Coeffs::highpass(sr, f, BUTTER4_Q[1]));
+        for o in [&mut self.second, &mut self.third] {
+            o.hp[0].set(Coeffs::highpass(sr, f, BUTTER4_Q[0]));
+            o.hp[1].set(Coeffs::highpass(sr, f, BUTTER4_Q[1]));
+        }
     }
 
     #[inline]
@@ -226,21 +294,21 @@ impl Harmonics {
     fn reset(&mut self) {
         self.env = 0.0;
         self.gain = self.target;
-        self.hp.iter_mut().for_each(|b| b.reset());
+        self.second.reset();
+        self.third.reset();
         self.lp2.reset();
         self.lp3.reset();
     }
 
+    /// `b`: what the band adds; `dry`: the signal the harmonics join; `drive`: see `Drive`.
     #[inline]
-    fn process(&mut self, b: f32) -> f32 {
+    fn process(&mut self, b: f32, dry: f32, drive: f32) -> f32 {
         self.gain += (self.target - self.gain) * self.glide;
-        let e = b * b;
+        // the peak, not the average: voices are spiky, and the polynomials only stay clean
+        // within +-1
+        let e = b.abs();
         self.env += (e - self.env) * if e > self.env { self.att } else { self.rel };
-        // peak amplitude of a sine with this mean square
-        let a = (2.0 * self.env).sqrt();
-        // drive: 1 at HARM_REF, the square root of the level (2nd harmonics grow with the level
-        // squared, the 3rd even faster), down to 0.1 for breaths and room noise
-        let d = (a * (1.0 / HARM_REF)).sqrt().clamp(0.1, 1.4);
+        let a = self.env;
         let (s2, s3) = if self.band_limit {
             let s2 = self.lp2.process(b);
             (s2, self.lp3.process(s2))
@@ -251,9 +319,36 @@ impl Harmonics {
         let inv = 1.0 / (a + 1e-6);
         let u2 = soft_limit(s2 * inv);
         let u3 = soft_limit(s3 * inv);
-        let h = a * d * d * (self.k2 * (2.0 * u2 * u2 - 1.0) + self.k3 * d * (4.0 * u3 * u3 - 3.0) * u3);
-        let y = self.hp[0].process(h);
-        self.hp[1].process(y) * self.gain
+        let g = a * drive * self.gain;
+        let h2 = g * self.k2 * (2.0 * u2 * u2 - 1.0);
+        let mut y = self.second.process(h2, dry, self.slow, self.flip);
+        if self.k3 != 0.0 {
+            let h3 = g * drive.sqrt() * self.k3 * (4.0 * u3 * u3 - 3.0) * u3;
+            y += self.third.process(h3, dry, self.slow, self.flip);
+        }
+        y
+    }
+}
+
+/// How hard the voice as a whole drives the stage: 1 at `HARM_REF`, proportional to the level
+/// below (as 2nd harmonics are), at most 1.4.
+#[derive(Clone, Copy)]
+struct Drive {
+    pow: f32,
+    att: f32,
+    rel: f32,
+}
+
+impl Drive {
+    fn new(sr: f32) -> Self {
+        Self { pow: 0.0, att: 1.0 - (-1.0 / (0.005 * sr)).exp(), rel: 1.0 - (-1.0 / (0.060 * sr)).exp() }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let e = x * x;
+        self.pow += (e - self.pow) * if e > self.pow { self.att } else { self.rel };
+        (self.pow.sqrt() * (1.0 / HARM_REF)).min(1.4)
     }
 }
 
@@ -274,6 +369,7 @@ pub struct CleanEqSettings {
     pub mid_q: f32,
     /// harmonics on boosting bells, 0..1
     pub analog: f32,
+    pub kind: AnalogKind,
 }
 
 pub struct CleanEq {
@@ -284,6 +380,7 @@ pub struct CleanEq {
     mid: Biquad,
     h_mud: Harmonics,
     h_mid: Harmonics,
+    drive: Drive,
     target: Option<CleanEqSettings>,
     /// what the filters are set to now
     now: Option<CleanEqSettings>,
@@ -305,6 +402,7 @@ impl CleanEq {
             mid: Biquad::default(),
             h_mud: Harmonics::new(sr, true),
             h_mid: Harmonics::new(sr, true),
+            drive: Drive::new(sr),
             target: None,
             now: None,
             glide: Glide::new(sr),
@@ -326,6 +424,7 @@ impl CleanEq {
         }
         self.h_mud.reset();
         self.h_mid.reset();
+        self.drive.pow = 0.0;
         self.lp_mix = if self.lp_want { 1.0 } else { 0.0 };
         self.fresh = true;
     }
@@ -355,7 +454,7 @@ impl CleanEq {
         if self.target == Some(s) {
             return;
         }
-        let slope_changed = self.target.is_none_or(|t| t.hpf_24db != s.hpf_24db);
+        let slope_changed = self.target.is_none_or(|t| t.hpf_24db != s.hpf_24db || t.kind != s.kind);
         self.target = Some(s);
         self.glide.set_target(Self::glide_values(&s));
         if slope_changed || !self.glide.moving {
@@ -380,6 +479,7 @@ impl CleanEq {
                 mid_db: c[6],
                 mid_q: c[7].exp2(),
                 analog: c[8],
+                kind: t.kind,
             }
         } else {
             t
@@ -401,15 +501,19 @@ impl CleanEq {
             self.lp[0].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[0]));
             self.lp[1].set(Coeffs::lowpass(sr, s.lpf_hz, BUTTER4_Q[1]));
         }
-        let amt = |db: f32| if db > 0.0 { s.analog.clamp(0.0, 1.0) } else { 0.0 };
-        let analog = s.analog != o.analog;
+        let amt = |db: f32| s.analog.clamp(0.0, 1.0) * boost_feed(db);
+        let analog = s.analog != o.analog || s.kind != o.kind;
+        let k = match s.kind {
+            AnalogKind::Tube => (0.34, 0.12),
+            AnalogKind::Iron => (0.10, 0.30),
+        };
         if first || analog || s.mud_hz != o.mud_hz || s.mud_db != o.mud_db || s.mud_q != o.mud_q {
             self.mud.set(Coeffs::peaking(sr, s.mud_hz, s.mud_q, s.mud_db));
-            self.h_mud.configure(s.mud_hz, 1.5 * s.mud_hz, amt(s.mud_db), 0.30, 0.12);
+            self.h_mud.configure(s.mud_hz, 1.5 * s.mud_hz, amt(s.mud_db), k.0, k.1);
         }
         if first || analog || s.mid_hz != o.mid_hz || s.mid_db != o.mid_db || s.mid_q != o.mid_q {
             self.mid.set(Coeffs::peaking(sr, s.mid_hz, s.mid_q, s.mid_db));
-            self.h_mid.configure(s.mid_hz, 1.5 * s.mid_hz, amt(s.mid_db), 0.25, 0.12);
+            self.h_mid.configure(s.mid_hz, 1.5 * s.mid_hz, amt(s.mid_db), k.0, k.1);
         }
         self.now = Some(s);
     }
@@ -434,12 +538,16 @@ impl CleanEq {
         let m = self.mud.process(y);
         let d = self.mid.process(m);
         let mut out = d;
+        if !self.h_mud.active() && !self.h_mid.active() {
+            return out;
+        }
+        let drive = self.drive.process(x);
         // what each boosting bell adds, turned into harmonics
         if self.h_mud.active() {
-            out += self.h_mud.process(m - y);
+            out += self.h_mud.process(m - y, d, drive);
         }
         if self.h_mid.active() {
-            out += self.h_mid.process(d - m);
+            out += self.h_mid.process(d - m, d, drive);
         }
         out
     }
@@ -460,6 +568,7 @@ pub struct ToneSettings {
     pub air_db: f32,
     /// harmonics on boosts, 0..1
     pub analog: f32,
+    pub kind: AnalogKind,
 }
 
 pub struct ToneEq {
@@ -470,6 +579,7 @@ pub struct ToneEq {
     h_low: Harmonics,
     h_pres: Harmonics,
     h_air: Harmonics,
+    drive: Drive,
     /// band an octave below the air shelf, the source of the air harmonics
     air_src: [Biquad; 2],
     /// what lies below the low shelf, the source of its harmonics, and the shelf's boost factor
@@ -496,6 +606,7 @@ impl ToneEq {
             h_low: Harmonics::new(sr, false),
             h_pres: Harmonics::new(sr, true),
             h_air: Harmonics::new(sr, false),
+            drive: Drive::new(sr),
             air_src: [Biquad::default(); 2],
             low_src: [Biquad::default(); 2],
             low_boost: 0.0,
@@ -520,6 +631,7 @@ impl ToneEq {
         self.h_low.reset();
         self.h_pres.reset();
         self.h_air.reset();
+        self.drive.pow = 0.0;
         self.air_src.iter_mut().for_each(|b| b.reset());
         self.low_src.iter_mut().for_each(|b| b.reset());
         self.duck = self.duck_t;
@@ -549,9 +661,10 @@ impl ToneEq {
         if self.target == Some(s) {
             return;
         }
+        let kind_changed = self.target.is_none_or(|t| t.kind != s.kind);
         self.target = Some(s);
         self.glide.set_target(Self::glide_values(&s));
-        if !self.glide.moving {
+        if kind_changed || !self.glide.moving {
             self.apply();
         }
     }
@@ -579,6 +692,7 @@ impl ToneEq {
                 air_hz: c[5].exp2(),
                 air_db: c[6],
                 analog: c[7],
+                kind: t.kind,
             }
         } else {
             t
@@ -587,21 +701,26 @@ impl ToneEq {
         let first = self.now.is_none();
         let o = self.now.unwrap_or(s);
         let analog = s.analog.clamp(0.0, 1.0);
-        let amt = |db: f32| if db > 0.0 { analog } else { 0.0 };
-        let moved = first || s.analog != o.analog;
+        let amt = |db: f32| analog * boost_feed(db);
+        let moved = first || s.analog != o.analog || s.kind != o.kind;
+        // (low, presence, air): 2nd and 3rd harmonics
+        let k = match s.kind {
+            AnalogKind::Tube => [(0.22, 0.09), (0.42, 0.13), (0.42, 0.0)],
+            AnalogKind::Iron => [(0.08, 0.20), (0.12, 0.26), (0.34, 0.0)],
+        };
         if moved || s.low_hz != o.low_hz || s.low_db != o.low_db {
             self.low.set(Coeffs::low_shelf(sr, s.low_hz, 0.707, s.low_db));
-            // low shelf: harmonics only from what really lies below the shelf (a voice whose
-            // fundamental sits higher gets none; the shelf's own transition would put
-            // phase-shifted copies on the voice's overtones and thin them out instead of warming)
-            self.h_low.configure(s.low_hz, 1.5 * s.low_hz, amt(s.low_db), 0.35, 0.15);
+            // low shelf: its harmonics come from the fundamental and its neighbours, also of
+            // voices that sit above the shelf: warmth has to reach small speakers
+            let src = (2.2 * s.low_hz).clamp(220.0, 600.0);
+            self.h_low.configure(s.low_hz, 1.5 * s.low_hz, amt(s.low_db), k[0].0, k[0].1);
             self.low_boost = 10f32.powf(s.low_db.max(0.0) / 20.0) - 1.0;
-            self.low_src[0].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[0]));
-            self.low_src[1].set(Coeffs::lowpass(sr, s.low_hz, BUTTER4_Q[1]));
+            self.low_src[0].set(Coeffs::lowpass(sr, src, BUTTER4_Q[0]));
+            self.low_src[1].set(Coeffs::lowpass(sr, src, BUTTER4_Q[1]));
         }
         if moved || s.pres_hz != o.pres_hz || s.pres_db != o.pres_db || s.pres_q != o.pres_q {
             self.pres.set(Coeffs::peaking(sr, s.pres_hz, s.pres_q, s.pres_db));
-            self.h_pres.configure(s.pres_hz, 1.5 * s.pres_hz, amt(s.pres_db), 0.25, 0.10);
+            self.h_pres.configure(s.pres_hz, 1.5 * s.pres_hz, amt(s.pres_db), k[1].0, k[1].1);
         }
         if moved || s.air_hz != o.air_hz || s.air_db != o.air_db {
             // gentle, wide "air" shelf (Q 0.5 = smooth Baxandall-like slope)
@@ -610,8 +729,8 @@ impl ToneEq {
             // air: an exciter. The shelf's own band would put its harmonics above Nyquist, so
             // they come from the octave below (2nd harmonic only, kept under Nyquist) and land in
             // the air band, as much as the shelf boosts.
-            let air_amt = if s.air_db > 0.0 { analog * (10f32.powf(s.air_db / 20.0) - 1.0).min(2.0) } else { 0.0 };
-            self.h_air.configure(air_hz, 0.8 * air_hz, air_amt, 0.35, 0.0);
+            let air_amt = amt(s.air_db) * (10f32.powf(s.air_db.max(0.0) / 20.0) - 1.0);
+            self.h_air.configure(air_hz, 0.8 * air_hz, air_amt, k[2].0, k[2].1);
             self.air_src[0].set(Coeffs::highpass(sr, 0.5 * air_hz, 0.707));
             self.air_src[1].set(Coeffs::lowpass(sr, (0.9 * air_hz).min(0.23 * sr), 0.707));
         }
@@ -626,14 +745,19 @@ impl ToneEq {
         }
         let l = self.low.process(x);
         let p = self.pres.process(l);
-        let mut out = self.air.process(p);
+        let dry = self.air.process(p);
+        if !self.h_low.active() && !self.h_pres.active() && !self.h_air.active() {
+            return dry;
+        }
+        let drive = self.drive.process(x);
+        let mut out = dry;
         if self.h_low.active() {
             let s0 = self.low_src[0].process(x);
             let s = self.low_src[1].process(s0) * self.low_boost;
-            out += self.h_low.process(s);
+            out += self.h_low.process(s, dry, drive);
         }
         if self.h_pres.active() {
-            out += self.h_pres.process(p - l);
+            out += self.h_pres.process(p - l, dry, drive);
         }
         if self.h_air.active() {
             let s0 = self.air_src[0].process(x);
@@ -644,7 +768,7 @@ impl ToneEq {
                     self.duck = self.duck_t;
                 }
             }
-            out += self.h_air.process(s) * self.duck;
+            out += self.h_air.process(s, dry, drive) * self.duck;
         }
         out
     }
@@ -1208,8 +1332,8 @@ mod tests {
             assert!(worst < 1.2 * steady, "{what}: {worst} vs steady {steady}");
         };
         // tone: shelves, presence and Q all jump at once
-        let a = ToneSettings { low_hz: 150.0, low_db: 0.0, pres_hz: 2000.0, pres_db: 0.0, pres_q: 0.9, air_hz: 12000.0, air_db: 0.0, analog: 0.0 };
-        let b = ToneSettings { low_hz: 400.0, low_db: 9.0, pres_hz: 1000.0, pres_db: 12.0, pres_q: 2.0, air_hz: 6000.0, air_db: 9.0, analog: 0.5 };
+        let a = ToneSettings { low_hz: 150.0, low_db: 0.0, pres_hz: 2000.0, pres_db: 0.0, pres_q: 0.9, air_hz: 12000.0, air_db: 0.0, analog: 0.0, kind: AnalogKind::Tube };
+        let b = ToneSettings { low_hz: 400.0, low_db: 9.0, pres_hz: 1000.0, pres_db: 12.0, pres_q: 2.0, air_hz: 6000.0, air_db: 9.0, analog: 0.5, kind: AnalogKind::Tube };
         let mut t = ToneEq::new(sr);
         t.set(a);
         let y: Vec<f32> = x
@@ -1235,6 +1359,7 @@ mod tests {
             mid_db: 0.0,
             mid_q: 1.0,
             analog: 0.0,
+            kind: AnalogKind::Tube,
         };
         let b = CleanEqSettings { hpf_hz: 400.0, lpf_hz: 5000.0, mud_hz: 600.0, mud_db: -9.0, mid_hz: 1000.0, mid_db: 6.0, mid_q: 2.0, analog: 1.0, ..a };
         let mut e = CleanEq::new(sr);
@@ -1266,6 +1391,50 @@ mod tests {
         };
         let (loud, quiet) = (rel_h2(0.1), rel_h2(0.1 * 10f32.powf(-1.5)));
         assert!(loud - quiet > 15.0, "loud {loud:.1} dB, quiet {quiet:.1} dB");
+    }
+
+    #[test]
+    fn harmonics_never_thin_the_voice() {
+        // a voice with overtones exactly where the harmonics land, at every phase: together they
+        // may only get stronger (single ones can still dip a little: one polarity per order)
+        let sr = 48000.0;
+        for kind in [AnalogKind::Tube, AnalogKind::Iron] {
+            for step in 0..8 {
+                let ph = step as f32 * std::f32::consts::TAU / 8.0;
+                let x: Vec<f32> = (0..72000)
+                    .map(|i| {
+                        let p = std::f32::consts::TAU * 3000.0 * i as f32 / sr;
+                        0.15 * p.sin() + 0.03 * (2.0 * p + ph).sin() + 0.02 * (3.0 * p + ph).sin()
+                    })
+                    .collect();
+                let run = |analog: f32| {
+                    let mut t = ToneEq::new(sr);
+                    t.set(ToneSettings { kind, ..tone_settings(analog) });
+                    let y: Vec<f32> = x.iter().map(|&v| t.process(v)).collect();
+                    tones(sr, &y, &[6000.0, 9000.0])
+                };
+                let (c, w) = (run(0.0), run(0.6));
+let e = |m: &[f32]| m[0] * m[0] + m[1] * m[1];
+                assert!(e(&w) > e(&c), "{kind:?} phase {step}: {c:?} -> {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_boosts_are_audible_and_types_differ() {
+        let sr = 48000.0;
+        let x = sine(sr, 3000.0, 0.14, 72000);
+        let run = |db_: f32, kind| {
+            let mut t = ToneEq::new(sr);
+            t.set(ToneSettings { pres_db: db_, kind, ..tone_settings(1.0) });
+            let y: Vec<f32> = x.iter().map(|&v| t.process(v)).collect();
+            let m = tones(sr, &y, &[3000.0, 6000.0, 9000.0]);
+            (db(m[1] / m[0]), db(m[2] / m[0]))
+        };
+        let (small, big) = (run(2.0, AnalogKind::Tube), run(6.0, AnalogKind::Tube));
+        assert!(big.0 - small.0 < 6.0 && big.0 > small.0, "2 dB: {small:?}, 6 dB: {big:?}");
+        let iron = run(6.0, AnalogKind::Iron);
+        assert!(big.0 > big.1 + 5.0 && iron.1 > iron.0 + 2.0, "tube {big:?}, iron {iron:?}");
     }
 
     #[test]
@@ -1332,7 +1501,7 @@ mod tests {
     }
 
     fn tone_settings(analog: f32) -> ToneSettings {
-        ToneSettings { low_hz: 150.0, low_db: 0.0, pres_hz: 3000.0, pres_db: 6.0, pres_q: 0.9, air_hz: 12000.0, air_db: 0.0, analog }
+        ToneSettings { low_hz: 150.0, low_db: 0.0, pres_hz: 3000.0, pres_db: 6.0, pres_q: 0.9, air_hz: 12000.0, air_db: 0.0, analog, kind: AnalogKind::Tube }
     }
 
     #[test]
@@ -1406,6 +1575,7 @@ mod tests {
             mid_db: 6.0,
             mid_q: 1.0,
             analog: 1.0,
+            kind: AnalogKind::Iron,
         });
         let mut rng = super::super::util::Rng::new(3);
         let mut peak = 0.0f32;
@@ -1433,6 +1603,7 @@ mod tests {
             mid_db: 0.0,
             mid_q: 1.0,
             analog: 0.0,
+            kind: AnalogKind::Tube,
         });
         let mut pk: f32 = 0.0;
         for i in 0..96000 {

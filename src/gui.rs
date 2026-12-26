@@ -6,7 +6,7 @@
 use crate::ai::{build_app_prompt, names_match, parse_pasted, AiJob, AiMode, AiRequest, AiStatus, Config, VoiceProfile, BEAT_FIT_PROMPT, MODELS};
 use crate::dsp::analyzer::{note_name, AnalysisResult, NOTE_NAMES};
 use crate::host::{scan, SlotJob, SlotPos, SlotView, NUM_SLOTS};
-use crate::model::{ranges, ChainSpec, ExternalStep, Key, SatType, Scale, Settings, Slot};
+use crate::model::{ranges, ChainSpec, ExternalStep, Key, SatType, Scale, Settings, Slot, TuneS};
 use crate::params::{AbSide, HistoryItem, VoxParams};
 use crate::spectrum::SpectrumView;
 use crate::theme::{self, *};
@@ -123,6 +123,7 @@ const HELP: &[(&str, &[&str])] = &[
         "Analog (EQ, Tone & Air)",
         &[
             "Der Analog-Regler im EQ und in Tone & Air gibt Anhebungen Obertöne dazu, wie ein analoger EQ: Low-Shelf klingt wärmer und ist auch auf kleinen Boxen zu hören, Präsenz bekommt Biss, Air glänzt.",
+            "Klang: Röhre = warm und offen, Trafo = dichter und dreckiger. Ohne Anhebung passiert nichts.",
             "Nur angehobene Bänder bekommen Obertöne, Absenkungen bleiben sauber. Lautere Stellen färben etwas mehr, wie bei echter Hardware.",
             "20–40 % = dezent, 50–70 % = deutlich bis dreckig. 0 % = sauberer, moderner EQ.",
         ],
@@ -838,7 +839,7 @@ impl VoxGui {
         self.help_section = section;
     }
 
-    /// Stops waiting for Claude. The request itself can't be taken back; its answer lands in
+    /// Stops the request to Claude (its connection is closed). A result that still arrives lands in
     /// the old job, which nothing reads any more, so it can't overwrite later changes.
     fn cancel_job(&mut self) {
         self.job.abort();
@@ -1247,6 +1248,26 @@ fn key_text(root: usize, scale: Scale) -> String {
     }
 }
 
+/// Root to set in Tune so that the voice lands in `beat` after Pitch.
+fn sung_root(beat: usize, pitch: i32) -> usize {
+    (beat as i32 - pitch).rem_euclid(12) as usize
+}
+
+/// A factory preset on the user's song: the input gain (it belongs to the mic) stays, and so do
+/// key, scale and tuning reference once a scale is set (moved along if the preset pitches
+/// differently).
+fn keep_song(preset: &Settings, now: &Settings, own_key: bool) -> Settings {
+    let mut s = *preset;
+    s.input_gain_db = now.input_gain_db;
+    if own_key && now.tune.scale != Scale::Chromatic {
+        let beat = now.tune.key.index() as i32 + now.tune.pitch_semi.round() as i32;
+        s.tune.key = Key::from_index(sung_root(beat.rem_euclid(12) as usize, s.tune.pitch_semi.round() as i32));
+        s.tune.scale = now.tune.scale;
+        s.tune.reference_cents = now.tune.reference_cents;
+    }
+    s
+}
+
 /// ", Stimmton −28 ct" for the analysis key (nothing without a beat tuning).
 fn tuning_note(cents: Option<f32>) -> String {
     cents.map(|c| format!(", Stimmton {}", cents_text(c).replace('-', "−"))).unwrap_or_default()
@@ -1622,7 +1643,16 @@ impl VoxGui {
             self.open_save_dialog();
         }
         if let Some((gi, pi)) = chosen {
-            let spec = self.presets[gi].presets[pi].spec.clone();
+            let mut spec = self.presets[gi].presets[pi].spec.clone();
+            if (gi, pi) != (0, 0) {
+                // everything but Neutral (Reset): the song's key and the mic's gain stay
+                let now = self.live_settings();
+                let name = self.params.ai.read().chain_name.clone();
+                // a key that merely came with the loaded preset (Havana) is not the user's
+                let preset_key = |t: &TuneS| (t.key, t.scale) == (now.tune.key, now.tune.scale) && t.scale != Scale::Chromatic;
+                let own = !self.presets.iter().flat_map(|g| &g.presets).any(|q| q.spec.name == name && preset_key(&q.spec.settings.tune));
+                spec.settings = keep_song(&spec.settings, &now, own);
+            }
             self.apply_spec(setter, &spec, None);
             self.ai_reply = None;
             self.status = None;
@@ -2441,7 +2471,10 @@ impl VoxGui {
         let p = self.params.clone();
         match i {
             0 => {
-                if let Some((root, scale, _)) = v.key {
+                if let Some((beat, scale, _)) = v.key {
+                    // Pitch moves the voice after Tune: set the key that has to be sung
+                    let pitch = p.tune_pitch.value().round() as i32;
+                    let root = sung_root(beat, pitch);
                     setter.begin_set_parameter(&p.tune_key);
                     setter.set_parameter(&p.tune_key, Key::from_index(root % 12));
                     setter.end_set_parameter(&p.tune_key);
@@ -2453,7 +2486,12 @@ impl VoxGui {
                         setter.set_parameter(&p.tune_ref, c);
                         setter.end_set_parameter(&p.tune_ref);
                     }
-                    self.set_status(format!("Tune: {}{}", key_text(root, scale), tuning_note(v.tuning)), StatusKind::Ok);
+                    self.set_status(format!(
+                            "Tune: {}{}{}",
+                            key_text(root, scale),
+                            if root != beat % 12 { format!(" (Pitch {pitch:+})") } else { String::new() },
+                            tuning_note(v.tuning)
+                        ), StatusKind::Ok);
                 }
             }
             1 => {
@@ -3306,6 +3344,7 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.lpf, "High Cut");
             knob(ui, setter, &p.eq_analog, "Analog", on, 46.0, KnobLabel::Always)
                 .on_hover_text("Gibt angehobenen Bändern Obertöne wie ein analoger EQ. Absenkungen bleiben sauber.");
+            enum_select(ui, setter, &p.eq_analog_type, "Klang", 88.0, None);
             ui.end_row();
             kn!(p.mud_freq, "Mud Freq");
             kn!(p.mud_gain, "Mud");
@@ -3358,6 +3397,7 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.air_gain, "Air");
             knob(ui, setter, &p.tone_analog, "Analog", on, 46.0, KnobLabel::Always)
                 .on_hover_text("Gibt Anhebungen Obertöne wie ein analoger EQ: Low = Wärme, Präsenz = Biss, Air = Glanz. Absenkungen bleiben sauber.");
+            enum_select(ui, setter, &p.tone_analog_type, "Klang", 88.0, None);
         }
         Module::Double => {
             kn!(p.dbl_amount, "Amount");
@@ -3414,7 +3454,7 @@ fn detail_width(m: Module) -> f32 {
         Module::Limiter => row(3.0, &[]),
         Module::Fet | Module::Opto => row(6.0, &[]),
         Module::Sat => row(5.0, &[104.0]),
-        Module::Tone => row(8.0, &[]),
+        Module::Tone => row(8.0, &[88.0]),
         // the Stack's "In Tonart" row
         Module::Double => row(3.0, &[76.0]),
         Module::Delay => row(3.0, &[112.0, 104.0, 76.0]),
@@ -3502,6 +3542,12 @@ fn stack_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
         knob(ui, setter, &p.stk_hpf, "Low Cut", on, 46.0, KnobLabel::Always);
         knob(ui, setter, &p.stk_lpf, "High Cut", on, 46.0, KnobLabel::Always);
         knob(ui, setter, &p.stk_spread, "Spread", on, 46.0, KnobLabel::Always).on_hover_text("Kleiner Zeitversatz zwischen den Stimmen: lockerer und breiter.");
+        // without a scale "In Tonart" has nothing to snap to; octaves always fit
+        let odd = |semi: &nice_plug::prelude::FloatParam, level: &nice_plug::prelude::FloatParam| level.value() > 0.0 && semi.value().round() as i32 % 12 != 0;
+        if on && p.stk_in_key.value() && p.tune_scale.value() == Scale::Chromatic && (odd(&p.stk1_semi, &p.stk1_level) || odd(&p.stk2_semi, &p.stk2_level)) {
+            ui.end_row();
+            ui.label(RichText::new("Für saubere Quinten: Tonart im Tune-Modul setzen.").color(CANDY));
+        }
     });
 }
 
@@ -3670,6 +3716,23 @@ fn trim_num(v: f32, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_keep_the_song() {
+        let mut now = Settings { input_gain_db: 6.5, ..Default::default() };
+        (now.tune.key, now.tune.scale, now.tune.reference_cents) = (Key::A, Scale::Minor, -20.0);
+        let mut p = Settings::default();
+        p.tune.pitch_semi = 4.0;
+        // A minor beat, +4: sung in F minor; back without pitch it is A minor again
+        let s = keep_song(&p, &now, true);
+        assert_eq!((s.input_gain_db, s.tune.key, s.tune.scale, s.tune.reference_cents), (6.5, Key::F, Scale::Minor, -20.0));
+        assert_eq!(keep_song(&Settings::default(), &s, true).tune.key, Key::A);
+        assert_eq!(keep_song(&p, &now, false).tune, p.tune);
+        // no scale set: the preset decides
+        now.tune.scale = Scale::Chromatic;
+        assert_eq!(keep_song(&p, &now, true).tune, p.tune);
+        assert_eq!((sung_root(9, 4), sung_root(9, 12), sung_root(0, 3)), (5, 9, 9));
+    }
 
     #[test]
     fn applies_keep_rec() {

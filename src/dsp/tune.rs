@@ -671,6 +671,8 @@ pub struct TuneOut {
     pub voiced: bool,
     /// target note (MIDI, tuning reference and transpose included), NaN if none
     pub target: f32,
+    /// transpose contained in `target` (semitones)
+    pub shift: f32,
     /// pitch of the emitted sample (MIDI, correction, transpose and reference included), NaN if unvoiced
     pub midi: f32,
     /// pitch period of the emitted sample in samples, the last known one while unvoiced
@@ -842,6 +844,7 @@ impl Tuner {
         TuneOut {
             voiced: cp.voiced,
             target: cp.target + r + shift,
+            shift,
             midi: if cp.voiced { cp.midi + r + self.out_semi } else { f32::NAN },
             period: cp.period * (-self.out_semi / 12.0).exp2(),
         }

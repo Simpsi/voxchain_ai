@@ -1,11 +1,22 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.5
+Version 1.6
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.6
+- Analog (EQ, Tone & Air) neu gebaut: Obertöne sind auch bei kleinen
+  Anhebungen hörbar und dünnen die Stimme nicht mehr aus. Neuer Schalter
+  „Klang“: Röhre (warm, offen) oder Trafo (dicht, dreckig)
+- Stack-Layer bleiben in der Tonart, auch wenn Pitch nicht 0 ist; der Klick
+  auf „Tonart“ in der Analyse rechnet Pitch mit ein
+- Presets lassen Tonart, Skala, Stimmton und Input-Gain stehen (nur
+  „Neutral (Reset)“ setzt alles zurück)
+- De-Esser: „Folgt Stimme“ ist in neuen Instanzen von Anfang an an
+- Mit Analog klingen ältere Projekte etwas obertonreicher
 
 NEU IN 1.5
 - Smooth (im Modul Tone & Air): zähmt schrille, pfeifende Stellen zwischen

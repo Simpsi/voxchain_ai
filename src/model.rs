@@ -118,6 +118,12 @@ string_enum!(DelayMode {
     #[name = "Rückwärts"] Reverse => "reverse",
 });
 
+string_enum!(AnalogType {
+    #[default]
+    #[name = "Röhre"] Tube => "tube",
+    #[name = "Trafo"] Iron => "iron",
+});
+
 impl DelaySync {
     /// Length in quarter-note beats (None for free time).
     pub fn beats(self) -> Option<f32> {
@@ -210,6 +216,8 @@ pub struct EqS {
     /// harmonics on boosting bells, like an analog EQ (0..100 %)
     #[serde(default)]
     pub analog_pct: f32,
+    /// tube: mostly 2nd harmonics; iron (transformer): mostly 3rd
+    pub analog_type: AnalogType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -219,7 +227,9 @@ pub struct DeEssS {
     pub freq_hz: f32,
     pub threshold_db: f32,
     pub range_db: f32,
-    /// the threshold follows the level of the voice (off: absolute dBFS, as up to 1.4)
+    /// the threshold follows the level of the voice (off: absolute dBFS, as up to 1.4; saved
+    /// chains without this field are from then)
+    #[serde(default)]
     pub relative: bool,
 }
 
@@ -264,6 +274,8 @@ pub struct ToneS {
     /// harmonics on boosts, like an analog EQ (0..100 %)
     #[serde(default)]
     pub analog_pct: f32,
+    /// tube: mostly 2nd harmonics; iron (transformer): mostly 3rd
+    pub analog_type: AnalogType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -718,13 +730,14 @@ impl Default for Settings {
                 mid_db: 0.0,
                 mid_q: 1.5,
                 analog_pct: ANALOG.def,
+                analog_type: AnalogType::Tube,
             },
             deesser: DeEssS {
                 enabled: false,
                 freq_hz: DS_F.def,
                 threshold_db: DS_THRESH.def,
                 range_db: DS_RANGE.def,
-                relative: false,
+                relative: true,
             },
             level: LevelS {
                 enabled: false,
@@ -770,6 +783,7 @@ impl Default for Settings {
                 air_hz: AIR_F.def,
                 air_db: 0.0,
                 analog_pct: ANALOG.def,
+                analog_type: AnalogType::Tube,
             },
             smooth: SmoothS { enabled: false, amount_pct: SM_AMOUNT.def, sens_pct: SM_SENS.def },
             stack: StackS {
@@ -1035,13 +1049,14 @@ mod tests {
     fn new_features_are_off_by_default_and_in_old_files() {
         // a 1.3 chain (no 1.4 fields at all) and the defaults: every new feature is off
         let js = r#"{"name": "1.3", "gate": {"enabled": true, "threshold_db": -40}, "tune": {"enabled": true, "pitch_semi": 4},
-                     "saturation": {"enabled": true, "mode": "tape"}, "delay": {"enabled": true}, "reverb": {"enabled": true}}"#;
+                     "saturation": {"enabled": true, "mode": "tape"}, "delay": {"enabled": true}, "reverb": {"enabled": true}, "deesser": {"enabled": true}}"#;
         let old: ChainSpec = serde_json::from_str(js).unwrap();
+        assert!(!old.settings.deesser.relative, "older projects keep the absolute threshold");
+        assert!(Settings::default().deesser.relative);
         for s in [old.settings, Settings::default()] {
             assert_eq!(s.gate.breath_db, 0.0);
             assert!(!s.tune.rec && s.tune.reference_cents == 0.0);
             assert!(!s.smooth.enabled, "older projects have no resonance suppressor");
-            assert!(!s.deesser.relative, "older projects keep the absolute threshold");
             assert_eq!(s.level, LevelS { enabled: false, target_db: -18.0, range_db: 6.0, fast: false, beat_follow_pct: 0.0 });
             assert_eq!((s.saturation.bits, s.saturation.rate_hz, s.saturation.tone_hz), (8.0, 8000.0, 20000.0));
             assert_eq!(

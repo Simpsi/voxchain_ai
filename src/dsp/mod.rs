@@ -16,7 +16,7 @@ pub mod space;
 pub mod tune;
 pub mod util;
 
-use crate::model::{DelayMode, SatType, Settings, Slope};
+use crate::model::{AnalogType, DelayMode, SatType, Settings, Slope};
 use analyzer::{AnalysisSummary, Analyzer};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
@@ -179,6 +179,13 @@ pub struct VoxDsp {
     pub meters: Meters,
 }
 
+fn analog_kind(t: AnalogType) -> color::AnalogKind {
+    match t {
+        AnalogType::Tube => color::AnalogKind::Tube,
+        AnalogType::Iron => color::AnalogKind::Iron,
+    }
+}
+
 impl VoxDsp {
     pub fn new(sr: f32) -> Self {
         let mut in_gain = Smooth::new(1.0);
@@ -292,6 +299,7 @@ impl VoxDsp {
             mid_db: s.eq.mid_db,
             mid_q: s.eq.mid_q,
             analog: s.eq.analog_pct / 100.0,
+            kind: analog_kind(s.eq.analog_type),
         });
 
         self.en_ds.set(s.deesser.enabled);
@@ -330,6 +338,7 @@ impl VoxDsp {
             air_hz: s.tone.air_hz,
             air_db: s.tone.air_db,
             analog: s.tone.analog_pct / 100.0,
+            kind: analog_kind(s.tone.analog_type),
         });
         // the air exciter backs off while the de-esser works (esses are not squared into fizz)
         self.tone.set_air_duck(if self.en_ds.s.target() > 0.0 { self.ds.gain_reduction_db() } else { 0.0 });
@@ -397,7 +406,10 @@ impl VoxDsp {
         if !self.stack_on && !self.stacker.is_active() {
             return;
         }
-        let target = if self.tune_active { self.tuner.output_info().target } else { f32::NAN };
+        // the note before Pitch: Tune's key is the key that is sung, Pitch moves lead and layers
+        // together afterwards
+        let info = self.tuner.output_info();
+        let target = if self.tune_active { info.target - info.shift } else { f32::NAN };
         let in_key = k.in_key && s.tune.enabled;
         let (key, mask, r) = (s.tune.key.index(), scale_mask(s.tune.scale.index()), s.tune.reference_cents / 100.0);
         for (i, semi) in [k.semi1, k.semi2].into_iter().enumerate() {
@@ -914,6 +926,29 @@ mod tests {
         s.stack.in_key = false;
         dsp.set(&s, 120.0);
         assert_eq!(dsp.stack_semi[0], 4.0);
+    }
+
+    #[test]
+    fn stack_stays_in_key_with_pitch() {
+        // beat in A minor, Pitch +4: the key to set is F minor. Singing F comes out as A; the
+        // layers must stay octave and fifth
+        let mut dsp = VoxDsp::new(48000.0);
+        let mut s = Settings::default();
+        s.tune.enabled = true;
+        (s.tune.key, s.tune.scale) = (crate::model::Key::F, crate::model::Scale::Minor);
+        s.tune.pitch_semi = 4.0;
+        s.stack.enabled = true;
+        (s.stack.semi1, s.stack.semi2) = (12.0, 7.0);
+        dsp.set(&s, 120.0);
+        dsp.settle();
+        let x = super::pitch::tests::voice_like(48000.0, 349.23, 24000);
+        for (i, &v) in x.iter().enumerate() {
+            if i % 64 == 0 {
+                dsp.set(&s, 120.0);
+            }
+            dsp.process(v, v, (0.0, 0.0));
+        }
+        assert_eq!(dsp.stack_semi, [12.0, 7.0]);
     }
 
     #[test]

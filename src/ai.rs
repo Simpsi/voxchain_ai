@@ -3,7 +3,7 @@
 
 use crate::dsp::analyzer::{note_name, AnalysisResult, BAND_NAMES};
 use crate::dsp::mix::FIT_BANDS;
-use crate::model::{ranges, ChainSpec, DelayMode, DelaySync, ExternalStep, Key, Replaces, SatType, Scale, Settings, Slope, Slot, MAX_EXTERNAL};
+use crate::model::{ranges, AnalogType, ChainSpec, DelayMode, DelaySync, ExternalStep, Key, Replaces, SatType, Scale, Settings, Slope, Slot, MAX_EXTERNAL};
 use crate::plugins;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -581,6 +581,7 @@ MODULE GUIDE (typical values, go outside them when a style calls for it):
 - delay: sync is a note value relative to the FL Studio tempo ("free" uses time_ms). mix_pct 8-25 typical, 30-45 for washed effects. feedback_pct 20-45. pingpong for width. hpf 200-500 and lpf 3000-8000 keep echoes behind the vocal. duck_pct 30-70 keeps the lead clear (echoes bloom in the gaps). throw_pct: at phrase ends the echoes un-duck and the feedback rises for throw_beats (a delay throw on the last word): 40-80 % with throw_beats 1-2 for melodic/emotional phrases, else 0. mode "reverse" (reversed echoes) is a special effect for intros, outros or single lines; normally "normal".
 - reverb: size_pct 15-35 room, 40-70 plate/medium hall, 75-100 big hall/ambient. decay_s 0.6-1.5 tight, 1.8-3.5 lush, 4-10 ambient/ethereal. predelay_ms 10-40 keeps words clear. damping_hz 5000-9000 (lower = darker). hpf 200-500. mix_pct 8-18 typical, 20-40 dreamy/ethereal. width_pct 80-100. duck_pct 0-40. throw_pct: after phrases the reverb un-ducks and its tail grows for delay.throw_beats: 30-70 for ballads, else 0.
 - output_gain_db: trim right before the limiter, so the limiter ceiling always holds. Keep the chain roughly level-neutral (about as loud as the unprocessed vocal): when makeup gain, saturation drive or limiter drive add a lot of loudness, lower output_gain_db (heavy chains typ. -2..-6 dB). To bring the vocal forward use comp makeup and moderate limiter drive; a large positive output_gain_db only pushes the vocal harder into the limiter.
+- analog_type (eq and tone): "tube" (2nd harmonics) for warm, airy, clean vocals; "iron" (transformer, 3rd harmonics) for rap, rage and dense, gritty sounds. Only matters with analog_pct > 0 and a boost.
 - smooth: tames harsh, whistling frequencies (hard tuning, strong presence/air, distortion, cheap mics) without dulling the rest. amount_pct 30-60, sens_pct 40-60; use it for bright, distorted or pitched-up vocals and when the user says "harsch", "schrill", "scharf"; off for dark or lo-fi sounds. It does not replace the deesser.
 - limiter: final peak safety, ceiling_db -1.0 (keep between -1.5 and -0.3), drive_db 0-6 for density/loudness, release_ms 30-120.
 Every module has "enabled". Disabled modules keep their values but are bypassed. Fill in sensible values for disabled modules too.
@@ -727,6 +728,7 @@ pub fn tool_schema() -> Value {
                         ("mid_db", num("bell 2 gain -15..6 dB")),
                         ("mid_q", num("bell 2 Q 0.3..5")),
                         ("analog_pct", num("0..100 %: harmonics on boosted bells like an analog EQ; 0 = clean")),
+                        ("analog_type", enum_schema("tube = 2nd harmonics, warm and open; iron = transformer, 3rd harmonics, dense and gritty", AnalogType::names())),
                     ],
                 ),
             ),
@@ -787,6 +789,7 @@ pub fn tool_schema() -> Value {
                         ("air_hz", num("air shelf 5000..20000 Hz")),
                         ("air_db", num("air shelf gain -6..15 dB")),
                         ("analog_pct", num("0..100 %: harmonics on boosts like an analog EQ (low shelf warmth, presence bite, air sheen); 0 = clean")),
+                        ("analog_type", enum_schema("tube = 2nd harmonics, warm and open; iron = transformer, 3rd harmonics, dense and gritty", AnalogType::names())),
                     ],
                 ),
             ),
@@ -1070,6 +1073,7 @@ WERTE (Einheit, erlaubter Bereich, typisch)
 - comp2 (Opto): threshold_db -60…0, ratio 1…10, attack_ms 1…100, release_ms 30…3000, makeup_db -6…24, mix_pct 0…100 (2-4 dB Reduktion)
 - saturation: mode "warm"/"tape"/"crunch"/"fuzz"/"bitcrush" (fuzz = schiefer Hard-Clip, bitcrush = Lo-Fi; für Rage/Digicore/Hyperpop, mix_pct dann 25-50), drive_db 0…30 (3-8 dezent, 10-18 deutlich), mix_pct 0…100, bits 4…16 / rate_hz 2000…24000 (bitcrush), tone_hz 2000…20000 (Tiefpass, 20000 = aus)
 - tone: low_hz 50…500 / low_db -12…12, presence_hz 1000…8000 / presence_db -12…12 / presence_q 0.3…4, air_hz 5000…20000 / air_db -6…15, analog_pct 0…100 (Obertöne auf Anhebungen: Low-Shelf Wärme, Präsenz Biss, Air Glanz; 20-40 dezent, 40-60 warm/vintage)
+- eq/tone analog_type "tube" (Röhre: warm, offen) oder "iron" (Trafo: dicht, dreckig; für Rap/Rage)
 - smooth (zähmt schrille Frequenzen 1,8-12 kHz automatisch): amount_pct 0…100 (30-60), sens_pct 0…100 (40-60); an bei hellen, verzerrten oder hochgepitchten Vocals und bei „schrill/scharf“
 - stack (Pitch-Layer): semi1/semi2 -12…12, level1_pct/level2_pct 0…100, pan1/pan2 -100…100, in_key (rastet auf Tune-Key/Scale), hpf_hz 80…1000, lpf_hz 2000…20000, spread_ms 0…40. Digicore: +12 und/oder +7 mit in_key, 20-45 %, weit gepannt, hpf 200-300; clean/Rap: aus.
 - doubler: amount_pct 0…100, width_pct 0…100, delay_ms 5…45, detune_cents 0…30
@@ -1268,6 +1272,7 @@ fn enum_kind(path: &str) -> Option<fn(&str) -> Option<&'static str>> {
         "hpf_slope" => |s| parse_slope(s).map(Slope::as_str),
         "mode" if path.starts_with("delay.") => |s| parse_delay_mode(s).map(DelayMode::as_str),
         "mode" => |s| parse_sat(s).map(SatType::as_str),
+        "analog_type" => |s| parse_analog(s).map(AnalogType::as_str),
         "sync" => |s| parse_sync(s).map(DelaySync::as_str),
         _ => return None,
     })
@@ -1412,6 +1417,19 @@ fn parse_sat(s: &str) -> Option<SatType> {
     } else {
         None
     })
+}
+
+/// "tube"/"Röhre"/"valve" -> tube, "iron"/"Trafo"/"transformer" -> iron.
+fn parse_analog(s: &str) -> Option<AnalogType> {
+    let t = s.trim().to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(&["tube", "röhre", "roehre", "valve"]) {
+        Some(AnalogType::Tube)
+    } else if has(&["iron", "trafo", "transformer", "eisen"]) {
+        Some(AnalogType::Iron)
+    } else {
+        None
+    }
 }
 
 /// "reverse"/"Rückwärts"/"backwards" -> reverse, "normal"/"vorwärts"/"forward" -> normal.
@@ -2257,7 +2275,7 @@ mod tests {
         let p = build_app_prompt(&req);
         assert!(p.contains("lucy bedroque") && p.contains("140.0 BPM") && p.contains("\"reverb\""));
         // 1.4: about 12.4 kB, the chain has three more modules (level, stack, new fields)
-        assert!(p.len() < 13500, "prompt too long: {}", p.len());
+        assert!(p.len() < 13800, "prompt too long: {}", p.len());
     }
 
     #[test]
@@ -2509,10 +2527,12 @@ mod tests {
     #[test]
     fn new_settings_reach_schema_prompts_and_pasted_answers() {
         let p = &tool_schema()["properties"];
+        assert_eq!(parse_analog("Trafo"), Some(AnalogType::Iron));
+        assert_eq!(parse_analog("Röhre"), Some(AnalogType::Tube));
         let modes = |m: &str| p[m]["properties"]["mode"]["enum"].clone();
         assert_eq!(modes("saturation"), json!(["warm", "tape", "crunch", "fuzz", "bitcrush"]));
         assert_eq!(modes("delay"), json!(["normal", "reverse"]));
-        for (m, k) in [("tune", "rec"), ("tune", "reference_cents"), ("gate", "breath_db"), ("level", "beat_follow_pct"), ("smooth", "sens_pct"), ("stack", "in_key"), ("saturation", "tone_hz"), ("delay", "throw_beats"), ("reverb", "throw_pct")] {
+        for (m, k) in [("tune", "rec"), ("tune", "reference_cents"), ("gate", "breath_db"), ("level", "beat_follow_pct"), ("smooth", "sens_pct"), ("tone", "analog_type"), ("stack", "in_key"), ("saturation", "tone_hz"), ("delay", "throw_beats"), ("reverb", "throw_pct")] {
             assert!(p[m]["properties"].get(k).is_some(), "{m}.{k}");
         }
         for rule in ["rec (low-latency monitoring mode for recording) is always false", "reference_cents to beat_tuning_cents, rounded", "harmonic_minor when the beat scale says so", "semi +12 and/or +7 with in_key on", "40-80 % with throw_beats 1-2", "keep fuzz/bitcrush moderate", "target_db about -18"] {

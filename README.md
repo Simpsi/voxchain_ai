@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.5-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.6-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.5-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.6-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,15 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.6
+
+- **Analog neu gebaut**: Obertöne sind jetzt auch bei kleinen Anhebungen und dunklen Stimmen hörbar und passen sich an die Stimme an, statt sie auszudünnen. Neuer Wahlschalter **Klang**: Röhre (warm, offen) oder Trafo (dicht, dreckig)
+- **Stack mit Pitch**: Oktave und Quinte bleiben in der Tonart, auch wenn Pitch nicht 0 ist
+- **Tonart-Klick** in der Analyse rechnet Pitch mit ein
+- **Werks- und Artist-Presets** lassen Tonart, Skala, Stimmton und Input-Gain stehen (nur „Neutral (Reset)“ setzt alles zurück)
+- **De-Esser**: „Folgt Stimme“ ist in neuen Instanzen von Anfang an an
+- Mit Analog klingen Projekte aus älteren Versionen etwas obertonreicher
 
 ## Neu in 1.5
 
@@ -89,7 +98,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.5-Windows.zip](release/VoxChain-AI-1.5-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.6-Windows.zip](release/VoxChain-AI-1.6-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -193,7 +202,7 @@ Die Stimme läuft bis zum Mid-Slot mono, ab Stack, Double, Delay und Hall stereo
 - **Flex** – korrigiert nur nahe am Ton, Slides, Scoops und Bends bleiben frei
 - Breites Vibrato auf gehaltenen Tönen wird erkannt und springt nicht mehr zum Nachbarton
 
-**Analog** im EQ und in Tone & Air gibt Anhebungen Obertöne dazu, wie die Röhren- oder Übertragerstufe eines analogen EQs: Was ein Band anhebt, bekommt 2. und 3. Harmonische (lautere Stellen etwas mehr), nur was über dem Band liegt, wird beigemischt. Air funktioniert wie ein Exciter aus der Oktave darunter, damit nichts über die Nyquist-Grenze rutscht. Absenkungen bleiben sauber.
+**Analog** im EQ und in Tone & Air gibt Anhebungen Obertöne dazu, wie die Röhren- oder Übertragerstufe eines analogen EQs: Was ein Band anhebt, bekommt 2. und 3. Harmonische, nur was über dem Band liegt, wird beigemischt. **Röhre** betont die 2., **Trafo** die 3. Harmonische. Die Stärke folgt der Lautstärke der Stimme (Atmer und Rauschen bekommen fast nichts), und die Polarität richtet sich nach den vorhandenen Obertönen, damit die Stimme insgesamt voller wird statt dünner. Air funktioniert wie ein Exciter aus der Oktave darunter, damit nichts über die Nyquist-Grenze rutscht. Absenkungen bleiben sauber.
 
 ## Performance
 

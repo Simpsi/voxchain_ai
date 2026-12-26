@@ -245,6 +245,8 @@ impl Plugin for VoxChain {
         if state.params.is_empty() {
             return;
         }
+        // up to 1.4 the de-esser's threshold was absolute; only new instances start with "Folgt Stimme"
+        state.params.entry("ds_rel".into()).or_insert(ParamValue::Bool(false));
         for (id, v) in param_defaults() {
             state.params.entry(id.clone()).or_insert_with(|| v.clone());
         }
@@ -743,7 +745,7 @@ mod tests {
             Some(ParamValue::Bool(b)) => Some(*b),
             _ => None,
         };
-        for id in ["tune_rec", "lvl_on", "stk_on", "lvl_fast"] {
+        for id in ["ds_rel", "tune_rec", "lvl_on", "stk_on", "lvl_fast"] {
             assert_eq!(bool_of(id), Some(false), "{id}");
         }
         assert_eq!(bool_of("stk_inkey"), Some(true));
