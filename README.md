@@ -29,6 +29,8 @@ Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*
 ## Neu in 1.6
 
 - **Analog neu gebaut**: Obertöne sind jetzt auch bei kleinen Anhebungen und dunklen Stimmen hörbar und passen sich an die Stimme an, statt sie auszudünnen. Neuer Wahlschalter **Klang**: Röhre (warm, offen) oder Trafo (dicht, dreckig)
+- **Throw jetzt** (Delay): automatisierbarer Schalter für einzelne Wörter – nur was gesungen wird, solange er an ist, bekommt Echos. In FL: einmal klicken, dann *Tools › Last tweaked › Create automation clip*
+- **Entferntes hören** (Smooth): spielt nur das ab, was Smooth wegnimmt, zum Einstellen nach Gehör
 - **Stack mit Pitch**: Oktave und Quinte bleiben in der Tonart, auch wenn Pitch nicht 0 ist
 - **Tonart-Klick** in der Analyse rechnet Pitch mit ein
 - **Werks- und Artist-Presets** lassen Tonart, Skala, Stimmton und Input-Gain stehen (nur „Neutral (Reset)“ setzt alles zurück)

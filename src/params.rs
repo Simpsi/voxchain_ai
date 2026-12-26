@@ -376,6 +376,10 @@ pub struct VoxParams {
     pub dly_mode: EnumParam<DelayMode>,
     #[id = "dly_throw"]
     pub dly_throw: FloatParam,
+    /// the switch for single words; for automation, not part of the settings (presets, A/B and
+    /// the AI leave it alone)
+    #[id = "dly_tnow"]
+    pub dly_throw_now: BoolParam,
     #[id = "dly_throw_beats"]
     pub dly_throw_beats: FloatParam,
 
@@ -539,6 +543,7 @@ impl Default for VoxParams {
             dly_duck: p_pct("Delay Ducking", DUCK, d.delay.duck_pct),
             dly_mode: EnumParam::new("Delay Mode", d.delay.mode),
             dly_throw: p_pct("Delay Throw", THROW, d.delay.throw_pct),
+            dly_throw_now: BoolParam::new("Throw", false),
             dly_throw_beats: p_linear("Delay Throw Length", THROW_BEATS, " beats", 0.25, 2),
 
             rev_on: BoolParam::new("Reverb On", d.reverb.enabled),

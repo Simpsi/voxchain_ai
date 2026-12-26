@@ -45,6 +45,8 @@ pub struct Shared {
     pub lvl_ride: AtomicF32,
     /// Smooth: deepest cut in dB (>= 0), 0 when off
     pub sm_gr: AtomicF32,
+    /// Tone window: only what Smooth removes is let through (never with the editor closed)
+    pub sm_listen: AtomicBool,
     pub tempo: AtomicF32,
     pub sample_rate: AtomicF32,
     pub latency: AtomicU32,
@@ -82,6 +84,7 @@ impl Default for Shared {
             tune_voiced: AtomicBool::new(false),
             lvl_ride: AtomicF32::new(0.0),
             sm_gr: AtomicF32::new(0.0),
+            sm_listen: AtomicBool::new(false),
             tempo: AtomicF32::new(120.0),
             sample_rate: AtomicF32::new(44100.0),
             latency: AtomicU32::new(0),
@@ -104,6 +107,8 @@ pub struct VoxChain {
     dsp: Option<VoxDsp>,
     /// tells the host about latency changes once they settled
     latency_gate: LatencyGate,
+    /// rendering/exporting: listening to Smooth never ends up in the file
+    offline: bool,
     /// channels of the main (vocal) input in the current layout
     main_in_channels: usize,
     /// the host's reset right after activate needs no plugin reset (they were just set up)
@@ -164,6 +169,7 @@ impl Default for VoxChain {
             shared: Arc::new(Shared::default()),
             dsp: None,
             latency_gate: LatencyGate::default(),
+            offline: false,
             main_in_channels: 2,
             slots_fresh: false,
             hooks: None,
@@ -279,6 +285,7 @@ impl Plugin for VoxChain {
         if needs_new {
             self.dsp = Some(VoxDsp::new(sr));
         }
+        self.offline = matches!(buffer_config.process_mode, ProcessMode::Offline);
         let mode = match buffer_config.process_mode {
             ProcessMode::Realtime => host::HostMode::Realtime,
             ProcessMode::Buffered => host::HostMode::Prefetch,
@@ -378,6 +385,8 @@ impl Plugin for VoxChain {
             let end = (start + BLOCK).min(n);
             let len = end - start;
             let s = self.params.settings();
+            dsp.set_throw_now(self.params.dly_throw_now.value());
+            dsp.set_smooth_listen(scope_on && !self.offline && s.smooth.enabled && self.shared.sm_listen.load(Ordering::Relaxed));
             dsp.set(&s, tempo);
 
             // 1) input

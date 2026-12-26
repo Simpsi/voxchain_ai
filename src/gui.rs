@@ -146,7 +146,7 @@ const HELP: &[(&str, &[&str])] = &[
         "Smooth (scharfe Stellen)",
         &[
             "Sucht zwischen 1,8 und 12 kHz nach Frequenzen, die schrill herausstechen, und senkt nur sie ab, solange sie da sind. An/aus mit „Smooth“ im Modul Tone & Air, Regler per Klick auf „Tone & Air“.",
-            "Stärke = wie viel weg kommt, Empfindlich = ab wann. Hilft bei hartem Tuning, viel Air und Verzerrung.",
+            "Stärke = wie viel weg kommt, Empfindlich = ab wann. Mit „Entferntes hören“ hörst du nur, was wegkommt.",
         ],
     ),
     (
@@ -160,6 +160,7 @@ const HELP: &[(&str, &[&str])] = &[
         "Throw & Rückwärts (Delay, Hall)",
         &[
             "Throw: Am Ende jeder Phrase werden die Echos bzw. der Hall frei und länger, wie ein Delay-Throw von Hand. Die Throw-Länge im Delay gilt für beide.",
+            "Throw jetzt (Delay-Fenster): für einzelne Wörter. Nur was gesungen wird, solange es an ist, bekommt Echos. Automatisieren: einmal klicken, dann in FL Tools › Last tweaked › Create automation clip.",
             "Delay-Modus „Rückwärts“: Die Echos laufen rückwärts, gut für Übergänge und Ad-libs.",
         ],
     ),
@@ -2517,6 +2518,10 @@ impl VoxGui {
 
     /// All settings of one module.
     fn detail_window(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
+        if self.detail != Some(Module::Tone) {
+            // listening to Smooth ends with its window
+            self.shared.sm_listen.store(false, Ordering::Relaxed);
+        }
         let Some(m) = self.detail else {
             return;
         };
@@ -2550,7 +2555,7 @@ impl VoxGui {
                     stack_section(ui, setter, &p);
                 }
                 if m == Module::Tone {
-                    smooth_section(ui, setter, &p, self.shared.sm_gr.load(Ordering::Relaxed));
+                    smooth_section(ui, setter, &p, &self.shared);
                 }
             });
         if !open {
@@ -3419,7 +3424,9 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             knob(ui, setter, &p.dly_throw, "Throw", on, 46.0, KnobLabel::Always)
                 .on_hover_text("Am Ende jeder Phrase kommen die Echos frei und hallen länger nach. 0 % = aus.");
             knob_with(ui, setter, &p.dly_throw_beats, "Throw-Länge", on, 46.0, KnobLabel::Always, Some(&beats_text))
-                .on_hover_text("Wie lange ein Throw dauert. Gilt auch für den Throw im Hall.");
+                .on_hover_text("Wie lange ein Throw am Phrasenende dauert. Gilt auch für den Throw im Hall.");
+            bool_cell(ui, setter, &p.dly_throw_now, "Throw jetzt")
+                .on_hover_text("Nur was du singst, solange das an ist, fliegt ins Echo – auch wenn das Delay aus ist. Zum Automatisieren: einmal klicken, dann in FL Tools › Last tweaked › Create automation clip.");
         }
         Module::Hall => {
             kn!(p.rev_size, "Size");
@@ -3552,7 +3559,8 @@ fn stack_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
 }
 
 /// Smooth (resonance suppressor) in the Tone & Air window: own on/off, two knobs, the live cut.
-fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, cut_db: f32) {
+fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, sh: &Shared) {
+    let cut_db = sh.sm_gr.load(Ordering::Relaxed);
     let on = p.sm_on.value();
     ui.add_space(6.0);
     ui.separator();
@@ -3571,6 +3579,17 @@ fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, cut_db: f32)
         ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
         knob(ui, setter, &p.sm_amount, "Stärke", on, 46.0, KnobLabel::Always).on_hover_text("Wie viel von einer scharfen Stelle weggenommen wird (bis 12 dB).");
         knob(ui, setter, &p.sm_sens, "Empfindlich", on, 46.0, KnobLabel::Always).on_hover_text("Höher = greift schon bei kleinen Spitzen ein. Klingt es dumpf, runterdrehen.");
+        let mut listen = on && sh.sm_listen.load(Ordering::Relaxed);
+        ui.allocate_ui_with_layout(vec2(150.0, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
+            ui.add_space(12.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(142.0, 26.0), if on { Sense::click() } else { Sense::hover() });
+            let resp = resp.on_hover_text("Nur das hören, was Smooth wegnimmt. So stellen: Man hört Pfeifen und Zischen, aber kaum Worte. Geht aus, wenn du das Fenster schließt.");
+            if resp.clicked() {
+                listen = !listen;
+            }
+            led_text_pill(ui.painter(), rect, listen, WINDOW, resp.hovered(), "Entferntes hören");
+        });
+        sh.sm_listen.store(listen, Ordering::Relaxed);
     });
 }
 

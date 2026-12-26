@@ -1081,6 +1081,70 @@ impl StereoDelay {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Manual throw
+// ---------------------------------------------------------------------------------------------
+
+/// Delay throw by hand: only what is sung while the switch is on goes into its own delay, so
+/// just those words echo. Takes over the delay's time, sound and mode; always clearly audible,
+/// whatever the delay's mix is, and it works with the delay off too.
+pub struct ThrowSend {
+    delay: StereoDelay,
+    on: bool,
+    gate: f32,
+    step: f32,
+    /// samples until the tail has died away after the switch went off
+    left: u32,
+    tail: u32,
+}
+
+impl ThrowSend {
+    const FEEDBACK: f32 = 0.55;
+    const MIX: f32 = 0.55;
+
+    pub fn new(sr: f32) -> Self {
+        Self { delay: StereoDelay::new(sr), on: false, gate: 0.0, step: 1.0 / (0.008 * sr), left: 0, tail: 0 }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set(&mut self, on: bool, time_s: f32, feedback: f32, mix: f32, pingpong: bool, hpf: f32, lpf: f32, mode: DelayMode) {
+        if on && !self.on && self.left == 0 {
+            self.delay.reset();
+        }
+        self.on = on;
+        let fb = feedback.clamp(Self::FEEDBACK, 0.8);
+        self.delay.set_params(time_s, fb, mix.max(Self::MIX), pingpong, hpf, lpf, 0.0);
+        self.delay.set_mode(mode);
+        // until the repeats are 60 dB down (ping-pong takes a round trip per repeat at most)
+        let repeats = 6.91 / -fb.ln() + 2.0;
+        self.tail = (time_s.clamp(0.005, 4.0) * repeats * self.delay.sr) as u32;
+    }
+
+    pub fn reset(&mut self) {
+        self.delay.reset();
+        self.gate = 0.0;
+        self.left = 0;
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.on || self.left > 0
+    }
+
+    /// Returns the echoes only.
+    #[inline]
+    pub fn process(&mut self, x: f32) -> (f32, f32) {
+        if self.on {
+            self.gate = (self.gate + self.step).min(1.0);
+            self.left = self.tail;
+        } else {
+            self.gate = (self.gate - self.step).max(0.0);
+            self.left = self.left.saturating_sub(1);
+        }
+        self.delay.process(x * self.gate, 0.0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // FDN reverb
 // ---------------------------------------------------------------------------------------------
 
@@ -1914,6 +1978,35 @@ mod tests {
             }
         }
         assert!(e > 1.0, "no reversed repeats on the right ({e})");
+    }
+
+    #[test]
+    fn manual_throw_echoes_only_what_was_sent() {
+        let sr = 48000.0;
+        let mut t = ThrowSend::new(sr);
+        // clicks at 0.1 s (before), 0.5 s (switch on) and 0.9 s (after); 250 ms delay
+        let set = |t: &mut ThrowSend, on| t.set(on, 0.25, 0.3, 0.1, false, 20.0, 20000.0, DelayMode::Normal);
+        set(&mut t, false);
+        assert!(!t.is_active());
+        let mut y = vec![0.0f32; 12 * 48000];
+        let mut end = 0;
+        for (i, o) in y.iter_mut().enumerate() {
+            if i % 64 == 0 {
+                set(&mut t, (19200..33600).contains(&i));
+            }
+            if t.is_active() {
+                let x = if [4800, 24000, 43200].contains(&i) { 0.5 } else { 0.0 };
+                *o = t.process(x).0;
+                end = i;
+            }
+        }
+        let e = |a: f32, b: f32| y[(a * sr) as usize..(b * sr) as usize].iter().map(|v| v * v).sum::<f32>();
+        assert!(e(0.0, 0.74) < 1e-9, "the word before the throw must not echo");
+        assert!(e(0.74, 0.77) > 0.01 && e(0.99, 1.02) > 0.002, "the thrown word repeats");
+        assert!(e(1.14, 1.17) < 1e-9, "the word after must not echo");
+        // rings out, then costs nothing
+        let last = y.iter().rposition(|v| v.abs() > 1e-3).unwrap();
+        assert!(last < end && end < 8 * 48000, "last {last}, end {end}");
     }
 
     #[test]

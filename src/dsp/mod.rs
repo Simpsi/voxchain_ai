@@ -23,7 +23,7 @@ use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor}
 use mix::MixAnalyzer;
 use pitch::{nearest_note, scale_mask};
 use tune::Tuner;
-use space::{Doubler, Ducker, Reverb, StackLayer, StackSettings, Stacker, StereoDelay};
+use space::{Doubler, Ducker, Reverb, StackLayer, StackSettings, Stacker, StereoDelay, ThrowSend};
 use util::{db_to_gain, Smooth};
 
 /// Values the GUI shows (copied to atomics by the plugin after each buffer).
@@ -147,6 +147,12 @@ pub struct VoxDsp {
     dbl: Doubler,
     ducker: Ducker,
     delay: StereoDelay,
+    throw_send: ThrowSend,
+    /// the "Throw" switch, for automation: not a setting, so presets and the AI leave it alone
+    throw_now: bool,
+    /// listen to what Smooth removes: on / crossfade
+    sm_listen: bool,
+    sm_listen_mix: f32,
     reverb: Reverb,
     lim: Limiter,
     en_gate: Enable,
@@ -213,6 +219,10 @@ impl VoxDsp {
             dbl: Doubler::new(sr),
             ducker: Ducker::new(sr),
             delay: StereoDelay::new(sr),
+            throw_send: ThrowSend::new(sr),
+            throw_now: false,
+            sm_listen: false,
+            sm_listen_mix: 0.0,
             reverb: Reverb::new(sr),
             lim: Limiter::new(sr),
             en_gate: Enable::new(sr, false),
@@ -265,6 +275,7 @@ impl VoxDsp {
         self.dbl.reset();
         self.ducker.reset();
         self.delay.reset();
+        self.throw_send.reset();
         self.reverb.reset();
         self.lim.reset();
     }
@@ -373,10 +384,12 @@ impl VoxDsp {
             d.lpf_hz,
             d.duck_pct / 100.0,
         );
-        self.delay.set_mode(match d.mode {
+        let mode = match d.mode {
             DelayMode::Normal => space::DelayMode::Normal,
             DelayMode::Reverse => space::DelayMode::Reverse,
-        });
+        };
+        self.delay.set_mode(mode);
+        self.throw_send.set(self.throw_now, time_s, d.feedback_pct / 100.0, d.mix_pct / 100.0, d.pingpong, d.hpf_hz, d.lpf_hz, mode);
         self.delay.set_throw(d.throw_pct / 100.0, d.throw_beats, tempo);
 
         self.rev_on = s.reverb.enabled;
@@ -396,6 +409,16 @@ impl VoxDsp {
 
         self.lim.enabled = s.limiter.enabled;
         self.lim.set_params(s.limiter.drive_db, s.limiter.ceiling_db, s.limiter.release_ms, sr);
+    }
+
+    /// The "Throw" switch: what is sung while it is on echoes. Takes effect with the next `set`.
+    pub fn set_throw_now(&mut self, on: bool) {
+        self.throw_now = on;
+    }
+
+    /// Lets through only what Smooth removes (to set its knobs by ear).
+    pub fn set_smooth_listen(&mut self, on: bool) {
+        self.sm_listen = on;
     }
 
     /// Stack layers: levels, filters and the intervals (in key: per block, from the note Tune is
@@ -562,7 +585,16 @@ impl VoxDsp {
         x = stage!(self.en_c2, self.c2, x);
         x = stage!(self.en_sat, self.sat, x);
         x = stage!(self.en_tone, self.tone, x);
-        (stage!(self.en_smooth, self.smooth, x), voice)
+        let y = stage!(self.en_smooth, self.smooth, x);
+        let to = if self.sm_listen && !self.mix.active { 1.0 } else { 0.0 };
+        if self.sm_listen_mix == to && to == 0.0 {
+            return (y, voice);
+        }
+        self.sm_listen_mix += (to - self.sm_listen_mix) * 0.005;
+        if (self.sm_listen_mix - to).abs() < 1e-4 {
+            self.sm_listen_mix = to;
+        }
+        (y + (x - y - y) * self.sm_listen_mix, voice)
     }
 
     /// Stage 3: stack, double, delay, reverb -> stereo ("Post" slots follow).
@@ -611,16 +643,22 @@ impl VoxDsp {
             self.reverb.reset();
             self.rev_idle = true;
         }
-        if !dly && !rev {
+        let throw = self.throw_send.is_active();
+        if !dly && !rev && !throw {
             return (ol, or);
         }
         let presence = self.ducker.process(x);
-        let (dl, dr) = if dly {
+        let (mut dl, mut dr) = if dly {
             self.dly_idle = false;
             self.delay.process(fx, presence)
         } else {
             (0.0, 0.0)
         };
+        if throw {
+            let (tl, tr) = self.throw_send.process(fx);
+            dl += tl;
+            dr += tr;
+        }
         if rev {
             self.rev_idle = false;
             let (rl, rr) = self.reverb.process(fx + 0.35 * (dl + dr), presence);
@@ -926,6 +964,47 @@ mod tests {
         s.stack.in_key = false;
         dsp.set(&s, 120.0);
         assert_eq!(dsp.stack_semi[0], 4.0);
+    }
+
+    #[test]
+    fn throw_switch_and_smooth_listen() {
+        let sr = 48000.0;
+        let x = super::pitch::tests::voice_like(sr, 196.0, 48000);
+        let silence = vec![0.0; 48000];
+        let e = |y: &[(f32, f32)]| y.iter().map(|o| o.0 * o.0).sum::<f32>();
+        // delay module off: the switch still throws, and nothing rings without it
+        let run = |throw: bool| {
+            let mut dsp = VoxDsp::new(sr);
+            let s = Settings::default();
+            dsp.set(&s, 120.0);
+            let mut y = Vec::new();
+            for (i, &v) in x.iter().chain(&silence).enumerate() {
+                if i % 64 == 0 {
+                    dsp.set_throw_now(throw && i < 48000);
+                    dsp.set(&s, 120.0);
+                }
+                y.push(dsp.process(v, v, (0.0, 0.0)));
+            }
+            e(&y[52800..])
+        };
+        assert!(run(false) < 1e-6 && run(true) > 1.0, "{} {}", run(false), run(true));
+        // listening to Smooth: kept + removed = the signal without Smooth
+        let run = |on: bool, listen: bool| {
+            let mut dsp = VoxDsp::new(sr);
+            let mut s = Settings::default();
+            s.limiter.enabled = false;
+            s.smooth = crate::model::SmoothS { enabled: on, amount_pct: 100.0, sens_pct: 100.0 };
+            dsp.set_smooth_listen(listen);
+            dsp.set(&s, 120.0);
+            x.iter().map(|&v| dsp.process(v, v, (0.0, 0.0)).0).collect::<Vec<f32>>()
+        };
+        let (dry, kept, removed) = (run(false, false), run(true, false), run(true, true));
+        let mut peak = 0.0f32;
+        for i in 24000..48000 {
+            assert!((dry[i] - kept[i] - removed[i]).abs() < 2e-3, "{i}: {} {} {}", dry[i], kept[i], removed[i]);
+            peak = peak.max(removed[i].abs());
+        }
+        assert!(peak > 1e-3, "nothing removed: {peak}");
     }
 
     #[test]

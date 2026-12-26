@@ -11,6 +11,9 @@ NEU IN 1.6
 - Analog (EQ, Tone & Air) neu gebaut: Obertöne sind auch bei kleinen
   Anhebungen hörbar und dünnen die Stimme nicht mehr aus. Neuer Schalter
   „Klang“: Röhre (warm, offen) oder Trafo (dicht, dreckig)
+- Neu im Delay: „Throw jetzt“ für einzelne Wörter, automatisierbar (einmal
+  klicken, dann in FL Tools > Last tweaked > Create automation clip)
+- Neu bei Smooth: „Entferntes hören“ spielt nur das ab, was wegkommt
 - Stack-Layer bleiben in der Tonart, auch wenn Pitch nicht 0 ist; der Klick
   auf „Tonart“ in der Analyse rechnet Pitch mit ein
 - Presets lassen Tonart, Skala, Stimmton und Input-Gain stehen (nur
