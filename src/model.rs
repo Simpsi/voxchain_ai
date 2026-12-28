@@ -124,6 +124,81 @@ string_enum!(AnalogType {
     #[name = "Trafo"] Iron => "iron",
 });
 
+// Effects of the two FX units: only append.
+string_enum!(FxType {
+    #[default]
+    #[name = "Chorus"] Chorus => "chorus",
+    #[name = "Flanger"] Flanger => "flanger",
+    #[name = "Phaser"] Phaser => "phaser",
+    #[name = "Wobble"] Wobble => "wobble",
+    #[name = "Auto-Pan"] AutoPan => "autopan",
+    #[name = "Tremolo"] Tremolo => "tremolo",
+    #[name = "Stutter"] Stutter => "stutter",
+    #[name = "Filter-Sweep"] Sweep => "sweep",
+    #[name = "Telefon"] Phone => "phone",
+    #[name = "Robot"] Robot => "robot",
+    #[name = "OTT"] Ott => "ott",
+    #[name = "Tape-Stop"] TapeStop => "tapestop",
+});
+
+string_enum!(FxRate {
+    #[name = "2 Takte"] Bars2 => "2/1",
+    #[name = "1 Takt"] Bar => "1/1",
+    #[name = "1/2"] Half => "1/2",
+    #[default]
+    #[name = "1/4"] Quarter => "1/4",
+    #[name = "1/4 Triole"] QuarterTriplet => "1/4T",
+    #[name = "1/8"] Eighth => "1/8",
+    #[name = "1/8 Triole"] EighthTriplet => "1/8T",
+    #[name = "1/16"] Sixteenth => "1/16",
+    #[name = "1/16 Triole"] SixteenthTriplet => "1/16T",
+    #[name = "1/32"] ThirtySecond => "1/32",
+});
+
+impl FxRate {
+    /// Length in quarter-note beats.
+    pub fn beats(self) -> f32 {
+        match self {
+            FxRate::Bars2 => 8.0,
+            FxRate::Bar => 4.0,
+            FxRate::Half => 2.0,
+            FxRate::Quarter => 1.0,
+            FxRate::QuarterTriplet => 2.0 / 3.0,
+            FxRate::Eighth => 0.5,
+            FxRate::EighthTriplet => 1.0 / 3.0,
+            FxRate::Sixteenth => 0.25,
+            FxRate::SixteenthTriplet => 1.0 / 6.0,
+            FxRate::ThirtySecond => 0.125,
+        }
+    }
+}
+
+impl FxType {
+    /// Whether the rate does anything.
+    pub fn uses_rate(self) -> bool {
+        !matches!(self, FxType::Phone | FxType::Robot | FxType::Ott)
+    }
+
+    /// A good starting point: what the effect is set to when it is picked in the window.
+    pub fn start(self) -> FxS {
+        let (rate, amount_pct, color_pct, mix_pct) = match self {
+            FxType::Chorus => (FxRate::Half, 50.0, 40.0, 60.0),
+            FxType::Flanger => (FxRate::Bar, 60.0, 55.0, 70.0),
+            FxType::Phaser => (FxRate::Half, 60.0, 45.0, 80.0),
+            FxType::Wobble => (FxRate::Eighth, 45.0, 30.0, 100.0),
+            FxType::AutoPan => (FxRate::Quarter, 80.0, 0.0, 100.0),
+            FxType::Tremolo => (FxRate::Sixteenth, 90.0, 60.0, 100.0),
+            FxType::Stutter => (FxRate::Sixteenth, 30.0, 0.0, 100.0),
+            FxType::Sweep => (FxRate::Bar, 70.0, 30.0, 100.0),
+            FxType::Phone => (FxRate::Quarter, 60.0, 35.0, 100.0),
+            FxType::Robot => (FxRate::Quarter, 60.0, 40.0, 70.0),
+            FxType::Ott => (FxRate::Quarter, 40.0, 55.0, 100.0),
+            FxType::TapeStop => (FxRate::Quarter, 100.0, 50.0, 100.0),
+        };
+        FxS { enabled: true, kind: self, rate, amount_pct, color_pct, mix_pct }
+    }
+}
+
 impl DelaySync {
     /// Length in quarter-note beats (None for free time).
     pub fn beats(self) -> Option<f32> {
@@ -325,6 +400,21 @@ pub struct ReverbS {
     pub throw_pct: f32,
 }
 
+/// One FX unit (after Double + Stack, before Delay and Reverb).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FxS {
+    pub enabled: bool,
+    pub kind: FxType,
+    /// cycle or slice length, in tempo
+    pub rate: FxRate,
+    /// depth of the effect (0..100 %)
+    pub amount_pct: f32,
+    /// the effect's second character control, e.g. feedback or hardness (0..100 %)
+    pub color_pct: f32,
+    pub mix_pct: f32,
+}
+
 /// Auto-Level: rides the vocal towards a target loudness (before Comp 1).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -407,6 +497,8 @@ pub struct Settings {
     pub smooth: SmoothS,
     pub stack: StackS,
     pub doubler: DoubleS,
+    pub fx1: FxS,
+    pub fx2: FxS,
     pub delay: DelayS,
     pub reverb: ReverbS,
     pub limiter: LimS,
@@ -657,6 +749,10 @@ pub mod ranges {
     pub const STK_LPF: R = r(2000.0, 20000.0, 12000.0);
     pub const STK_SPREAD: R = r(0.0, 40.0, 15.0);
 
+    pub const FX_AMOUNT: R = r(0.0, 100.0, 50.0);
+    pub const FX_COLOR: R = r(0.0, 100.0, 40.0);
+    pub const FX_MIX: R = r(0.0, 100.0, 60.0);
+
     pub const DLY_TIME: R = r(10.0, 2000.0, 350.0);
     pub const DLY_FB: R = r(0.0, 95.0, 30.0);
     pub const DLY_MIX: R = r(0.0, 100.0, 15.0);
@@ -806,6 +902,8 @@ impl Default for Settings {
                 delay_ms: DBL_DELAY.def,
                 detune_cents: DBL_DETUNE.def,
             },
+            fx1: FxS { enabled: false, kind: FxType::Chorus, rate: FxRate::Half, amount_pct: FX_AMOUNT.def, color_pct: FX_COLOR.def, mix_pct: FX_MIX.def },
+            fx2: FxS { enabled: false, kind: FxType::Chorus, rate: FxRate::Half, amount_pct: FX_AMOUNT.def, color_pct: FX_COLOR.def, mix_pct: FX_MIX.def },
             delay: DelayS {
                 enabled: false,
                 sync: DelaySync::Quarter,
@@ -855,7 +953,7 @@ macro_rules! module_default {
 }
 
 module_default!(GateS => gate, TuneS => tune, EqS => eq, DeEssS => deesser, LevelS => level, SmoothS => smooth, CompS => comp1,
-    SatS => saturation, ToneS => tone, StackS => stack, DoubleS => doubler, DelayS => delay, ReverbS => reverb,
+    SatS => saturation, ToneS => tone, StackS => stack, DoubleS => doubler, FxS => fx1, DelayS => delay, ReverbS => reverb,
     LimS => limiter);
 
 impl Settings {
@@ -952,6 +1050,11 @@ impl Settings {
         s.doubler.width_pct = DBL_WIDTH.clamp(s.doubler.width_pct);
         s.doubler.delay_ms = DBL_DELAY.clamp(s.doubler.delay_ms);
         s.doubler.detune_cents = DBL_DETUNE.clamp(s.doubler.detune_cents);
+        for f in [&mut s.fx1, &mut s.fx2] {
+            f.amount_pct = FX_AMOUNT.clamp(f.amount_pct);
+            f.color_pct = FX_COLOR.clamp(f.color_pct);
+            f.mix_pct = FX_MIX.clamp(f.mix_pct);
+        }
         s.delay.time_ms = DLY_TIME.clamp(s.delay.time_ms);
         s.delay.feedback_pct = DLY_FB.clamp(s.delay.feedback_pct);
         s.delay.mix_pct = DLY_MIX.clamp(s.delay.mix_pct);
@@ -1056,6 +1159,7 @@ mod tests {
         for s in [old.settings, Settings::default()] {
             assert_eq!(s.gate.breath_db, 0.0);
             assert!(!s.tune.rec && s.tune.reference_cents == 0.0);
+            assert!(!s.fx1.enabled && !s.fx2.enabled, "older projects have no effects");
             assert!(!s.smooth.enabled, "older projects have no resonance suppressor");
             assert_eq!(s.level, LevelS { enabled: false, target_db: -18.0, range_db: 6.0, fast: false, beat_follow_pct: 0.0 });
             assert_eq!((s.saturation.bits, s.saturation.rate_hz, s.saturation.tone_hz), (8.0, 8000.0, 20000.0));

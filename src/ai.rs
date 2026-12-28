@@ -3,7 +3,7 @@
 
 use crate::dsp::analyzer::{note_name, AnalysisResult, BAND_NAMES};
 use crate::dsp::mix::FIT_BANDS;
-use crate::model::{ranges, AnalogType, ChainSpec, DelayMode, DelaySync, ExternalStep, Key, Replaces, SatType, Scale, Settings, Slope, Slot, MAX_EXTERNAL};
+use crate::model::{ranges, AnalogType, ChainSpec, DelayMode, DelaySync, ExternalStep, FxRate, FxType, Key, Replaces, SatType, Scale, Settings, Slope, Slot, MAX_EXTERNAL};
 use crate::plugins;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -562,7 +562,7 @@ impl AiJob {
 pub const SYSTEM_PROMPT: &str = r#"You are the built-in mix engineer of "VoxChain AI", an all-in-one vocal plugin running inside FL Studio. The user (usually a rapper/singer producing their own songs, often writing in German) tells you what they want to hear: an artist or song to sound like, a genre, a vibe, or a problem ("zu viel Zischen", "mehr Hall"). You answer by calling the set_vocal_chain tool once with a complete configuration of the plugin. Calling the tool applies the settings instantly.
 
 SIGNAL FLOW (fixed order, mono vocal core, stereo effects):
-input_gain -> gate (with de-breath) -> tune -> eq (clean-up) -> deesser -> level (Auto-Level rider) -> comp1 (FET, fast) -> comp2 (opto, smooth) -> saturation -> tone (low shelf, presence, air) -> smooth (resonance suppressor) -> stack (pitched layers) -> doubler -> delay + reverb (parallel, delay also feeds the reverb a little) -> output_gain -> limiter. The stack layers skip the doubler but feed delay and reverb.
+input_gain -> gate (with de-breath) -> tune -> eq (clean-up) -> deesser -> level (Auto-Level rider) -> comp1 (FET, fast) -> comp2 (opto, smooth) -> saturation -> tone (low shelf, presence, air) -> smooth (resonance suppressor) -> stack (pitched layers) -> doubler -> fx1 -> fx2 (creative effects) -> delay + reverb (parallel, delay also feeds the reverb a little) -> output_gain -> limiter. The stack layers skip the doubler but feed delay and reverb.
 
 LEVEL REFERENCE: Thresholds are absolute dBFS measured after input_gain. Assume the vocal arrives with active RMS around -18 dBFS and peaks around -8 to -6 dBFS unless an input analysis says otherwise. The analysis measures the vocal AFTER the input gain that was active while it ran (stated in the analysis), so set input_gain_db = that gain + (-18 - measured active RMS), e.g. gain +6 dB and active RMS -21 dBFS -> +9 dB (the analysis also states the result). The noise floor moves by the same change: set the gate from the shifted floor and the compressor/de-esser thresholds relative to the normalised level. With no analysis keep the current input_gain_db and use thresholds that fit the reference level.
 
@@ -578,6 +578,7 @@ MODULE GUIDE (typical values, go outside them when a style calls for it):
 - tone: low shelf 100-250 Hz (+ for warmth, - to thin out). presence bell 2500-5000 Hz for clarity and forwardness (avoid big boosts if harsh). air shelf 10000-16000 Hz, +2..+6 dB for an expensive, airy top (pair with enough de-essing). analog_pct makes the boosts sound like an analog EQ: harmonics from boosted bands (low shelf = warmth that also reads on small speakers, presence = bite, air = exciter-like sheen); 20-40 subtle and expensive, 40-60 warm/vintage, 0 for a clean modern top. Cuts stay clean.
 - stack: two pitched copies of the lead (octave/fifth layers, in-key harmonies), level 0 = layer off. Digicore/hyperpop layered vocals: semi +12 and/or +7 with in_key on, levels 20-45 %, wide pans (+-50..100), hpf_hz 200-300, spread_ms 10-25. in_key snaps to the tune key/scale (tune must be on). Off for clean, natural or rap styles.
 - doubler: artificial double/stereo spread. amount_pct 20-40 subtle width, 50-80 obvious double, width_pct 60-100, delay_ms 10-25, detune_cents 5-12.
+- fx1 / fx2: two creative effects in series, off for normal leads; for ad-libs, effect lines, transitions, or when the user asks. kind: chorus (color = density), flanger and phaser (color = feedback; rate 1/2 to 2/1), wobble (pitch wobble), autopan and tremolo (color = hardness; 1/4 to 1/16), stutter (repeats a slice of length rate, amount = number of repeats; chops words, so only for effect lines), sweep (low-pass moves in tempo, color = resonance), phone (telephone band, color = dirt), robot (ring modulator, color = pitch; amount 40-70), ott (multiband up/down compression, dense and bright; amount 20-50, color = brightness), tapestop (slows to a halt after being switched on: leave it off, only for automation). Typical amount 40-70, mix 50-100. phone, robot and ott ignore rate.
 - delay: sync is a note value relative to the FL Studio tempo ("free" uses time_ms). mix_pct 8-25 typical, 30-45 for washed effects. feedback_pct 20-45. pingpong for width. hpf 200-500 and lpf 3000-8000 keep echoes behind the vocal. duck_pct 30-70 keeps the lead clear (echoes bloom in the gaps). throw_pct: at phrase ends the echoes un-duck and the feedback rises for throw_beats (a delay throw on the last word): 40-80 % with throw_beats 1-2 for melodic/emotional phrases, else 0. mode "reverse" (reversed echoes) is a special effect for intros, outros or single lines; normally "normal".
 - reverb: size_pct 15-35 room, 40-70 plate/medium hall, 75-100 big hall/ambient. decay_s 0.6-1.5 tight, 1.8-3.5 lush, 4-10 ambient/ethereal. predelay_ms 10-40 keeps words clear. damping_hz 5000-9000 (lower = darker). hpf 200-500. mix_pct 8-18 typical, 20-40 dreamy/ethereal. width_pct 80-100. duck_pct 0-40. throw_pct: after phrases the reverb un-ducks and its tail grows for delay.throw_beats: 30-70 for ballads, else 0.
 - output_gain_db: trim right before the limiter, so the limiter ceiling always holds. Keep the chain roughly level-neutral (about as loud as the unprocessed vocal): when makeup gain, saturation drive or limiter drive add a lot of loudness, lower output_gain_db (heavy chains typ. -2..-6 dB). To bring the vocal forward use comp makeup and moderate limiter drive; a large positive output_gain_db only pushes the vocal harder into the limiter.
@@ -586,7 +587,7 @@ MODULE GUIDE (typical values, go outside them when a style calls for it):
 - limiter: final peak safety, ceiling_db -1.0 (keep between -1.5 and -0.3), drive_db 0-6 for density/loudness, release_ms 30-120.
 Every module has "enabled". Disabled modules keep their values but are bypassed. Fill in sensible values for disabled modules too.
 
-ROLES: For ad-libs, backings, doubles or harmonies (when the request says so) build a thinner, wider, more effected chain than for a lead: hpf_hz 150-250, low shelf cut, more doubler/width and more delay/reverb, output_gain_db -2..-4 dB so they sit behind the lead.
+ROLES: For ad-libs, backings, doubles or harmonies (when the request says so) build a thinner, wider, more effected chain than for a lead (an fx unit fits well on ad-libs): hpf_hz 150-250, low shelf cut, more doubler/width and more delay/reverb, output_gain_db -2..-4 dB so they sit behind the lead.
 
 ARTIST / STYLE REQUESTS: Think about how that artist's vocals are typically produced: tuning intensity and speed, brightness and air, grit or distortion, doubles/stacks and width, delay and reverb character, lo-fi treatment, how upfront the vocal sits. If you are not sure who the artist is or how they sound and the web_search tool is available, search briefly (at most 2-3 searches) for descriptions of their vocal sound. Never claim this is the artist's real preset; it is a chain inspired by their sound. If you still don't know the artist, build the chain from the genre/scene the user mentions and say so honestly in the explanation.
 
@@ -599,7 +600,7 @@ BEAT FITTING: If the input analysis contains a BEAT section, use it so the vocal
 - mention briefly in the explanation what you adjusted for the beat (e.g. level, presence frequency, key).
 
 OWN PLUGINS: If the message contains <own_plugins>, the user also owns these plugins in FL Studio and wants you to use them where they help.
-- VoxChain stays the core. Add an own plugin only when (a) the user asks for it or for a plugin type they own ("mit meinem Auto-Tune", "nimm Valhalla"), (b) it does something VoxChain cannot (vocoder, harmonizer/extra voices, creative modulation, stutter/gate effects, multiband dynamics; pitch and formant shifting VoxChain's tune module does itself, resonance control its smooth module), or (c) it is a clearly better fit for the requested sound. At most 4.
+- VoxChain stays the core. Add an own plugin only when (a) the user asks for it or for a plugin type they own ("mit meinem Auto-Tune", "nimm Valhalla"), (b) it does something VoxChain cannot (vocoder, harmonizer/extra voices, special modulation; chorus, flanger, stutter, gate and OTT effects its fx modules do itself, pitch and formant shifting VoxChain's tune module does itself, resonance control its smooth module), or (c) it is a clearly better fit for the requested sound. At most 4.
 - Use only names from the list, spelled exactly as listed. Never use plugins the user does not own; if one would help, mention it in the explanation instead.
 - If an own plugin takes over a VoxChain module, set that module's enabled to false and name the module in "replaces" (otherwise "none").
 - slot: "before" = mixer insert slot above VoxChain on the same track (processed first, e.g. pitch correction, clean-up), "after" = slot below VoxChain (processed after VoxChain's limiter, e.g. creative effects), "pre"/"mid"/"post" = VoxChain's own slots (see VOXCHAIN SLOTS). They are inserts, not sends: set wet/dry mixes accordingly.
@@ -837,6 +838,34 @@ pub fn tool_schema() -> Value {
                 ),
             ),
             (
+                "fx1",
+                obj(
+                    "creative effect 1 after the doubler, feeds delay and reverb",
+                    vec![
+                        ("enabled", boolean("module on/off")),
+                        ("kind", enum_schema("effect", FxType::names())),
+                        ("rate", enum_schema("cycle or slice length in tempo (2/1 = two bars)", FxRate::names())),
+                        ("amount_pct", num("depth 0..100 %")),
+                        ("color_pct", num("second character control 0..100 %, see the module guide")),
+                        ("mix_pct", num("0..100 %")),
+                    ],
+                ),
+            ),
+            (
+                "fx2",
+                obj(
+                    "creative effect 2 after the doubler, feeds delay and reverb",
+                    vec![
+                        ("enabled", boolean("module on/off")),
+                        ("kind", enum_schema("effect", FxType::names())),
+                        ("rate", enum_schema("cycle or slice length in tempo (2/1 = two bars)", FxRate::names())),
+                        ("amount_pct", num("depth 0..100 %")),
+                        ("color_pct", num("second character control 0..100 %, see the module guide")),
+                        ("mix_pct", num("0..100 %")),
+                    ],
+                ),
+            ),
+            (
                 "delay",
                 obj(
                     "tempo-synced stereo delay with ducking",
@@ -1060,7 +1089,7 @@ pub fn build_body(req: &AiRequest, web_search: bool, messages: &[Value]) -> Valu
 // ---------------------------------------------------------------------------------------------
 
 const APP_RULES: &str = r#"SO FUNKTIONIERT DAS PLUGIN
-Signalfluss (feste Reihenfolge, Mono-Vocal, Effekte stereo): input_gain → gate → tune → eq → deesser → level → comp1 (FET, schnell) → comp2 (Opto, weich) → saturation → tone → smooth → stack (ohne Doubler, aber in Delay/Hall) → doubler → delay + reverb (parallel) → output_gain → limiter.
+Signalfluss (feste Reihenfolge, Mono-Vocal, Effekte stereo): input_gain → gate → tune → eq → deesser → level → comp1 (FET, schnell) → comp2 (Opto, weich) → saturation → tone → smooth → stack (ohne Doubler, aber in Delay/Hall) → doubler → fx1 → fx2 → delay + reverb (parallel) → output_gain → limiter.
 Pegel: Thresholds sind absolute dBFS nach input_gain. Ohne Analyse annehmen: aktive Vocals ca. -18 dBFS RMS, Peaks -8…-6 dBFS, und input_gain_db wie in der aktuellen Chain lassen. Die Analyse misst NACH dem Input-Gain, der dabei aktiv war (steht in der Analyse): neuer input_gain_db = Gain bei der Analyse + (-18 - gemessener aktiver RMS), z. B. Gain +6, RMS -21 → +9 (das Ergebnis steht auch in der Analyse). Der Rauschteppich verschiebt sich um dieselbe Änderung – das Gate danach setzen.
 
 WERTE (Einheit, erlaubter Bereich, typisch)
@@ -1077,6 +1106,7 @@ WERTE (Einheit, erlaubter Bereich, typisch)
 - smooth (zähmt schrille Frequenzen 1,8-12 kHz automatisch): amount_pct 0…100 (30-60), sens_pct 0…100 (40-60); an bei hellen, verzerrten oder hochgepitchten Vocals und bei „schrill/scharf“
 - stack (Pitch-Layer): semi1/semi2 -12…12, level1_pct/level2_pct 0…100, pan1/pan2 -100…100, in_key (rastet auf Tune-Key/Scale), hpf_hz 80…1000, lpf_hz 2000…20000, spread_ms 0…40. Digicore: +12 und/oder +7 mit in_key, 20-45 %, weit gepannt, hpf 200-300; clean/Rap: aus.
 - doubler: amount_pct 0…100, width_pct 0…100, delay_ms 5…45, detune_cents 0…30
+- fx1/fx2 (Effekte, bei normalen Leads aus; für Ad-Libs, Effekt-Zeilen, Übergänge): kind "chorus"/"flanger"/"phaser"/"wobble"/"autopan"/"tremolo"/"stutter"/"sweep"/"phone"/"robot"/"ott"/"tapestop" (tapestop nur zum Automatisieren, aus lassen), rate "2/1"/"1/1"/"1/2"/"1/4"/"1/4T"/"1/8"/"1/8T"/"1/16"/"1/16T"/"1/32", amount_pct 0…100 (40-70; stutter = Anzahl), color_pct 0…100 (Feedback, Härte, Dreck oder Helligkeit), mix_pct 0…100
 - delay: sync "free"/"1/2"/"1/4"/"1/4D"/"1/4T"/"1/8"/"1/8D"/"1/8T"/"1/16" (D = punktiert, T = Triole), time_ms 10…2000 (wirkt nur bei free, trotzdem immer eine Zahl), feedback_pct 0…95, mix_pct 0…100 (typ. 8-25), pingpong true/false, hpf_hz 20…2000, lpf_hz 1000…20000, duck_pct 0…100, mode "normal"/"reverse" (reverse nur für Intros/Outros), throw_pct 0…100 (Throw am Phrasenende; 40-80 bei melodischen/emotionalen Parts), throw_beats 0.5…4 (1-2)
 - reverb: size_pct 0…100, decay_s 0.2…10, predelay_ms 0…200, damping_hz 1000…20000, hpf_hz 20…1500, mix_pct 0…100 (typ. 8-20, verträumt 20-40), width_pct 0…100, duck_pct 0…100, throw_pct 0…100 (für Balladen)
 - limiter: drive_db 0…18, ceiling_db -12…0 (typ. -1), release_ms 5…500
@@ -1088,7 +1118,7 @@ BEI ARTISTS: Überleg, wie deren Vocals typischerweise produziert sind (Tuning-S
 MIT BEAT-ANALYSE (Abschnitt BEAT im Kontext): Tune-Key/Scale von der Beat-Tonart übernehmen, wenn sie mindestens 50 % sicher ist (Scale "harmonic_minor", wenn die Analyse sie nennt; bei pitch_semi ungleich 0/+12/-12: Beat-Tonart minus pitch_semi), dann auch reference_cents = beat_tuning_cents gerundet. Die VOCAL-vs-BEAT-Werte sind am Plugin-Ausgang gemessen (nach dem Limiter, mit dem angegebenen output_gain_db): Ziel ist eine Präsenz-Marge (1-4 kHz, Vocal minus Beat) von ca. +3…+6 dB für Rap/Trap-Leads, +1…+3 dB für eingebettete, atmosphärische Vocals – output_gain_db um die Differenz ändern (Vocal-Fader in FL bleibt auf 0 dB; bei viel Limiter-Drive bringt eine Anhebung weniger als ihren Wert). Wo der Beat dicht ist, Präsenz/Air leicht versetzt anheben und den De-Esser fest lassen; überschüssige Low-Mids (120-500 Hz) der Stimme kürzen; viel 808/Sub → höherer hpf (100-150 Hz); dichter Beat → kürzere Hall-/Delay-Fahnen, mehr Ducking.
 MIT STIMMPROFIL: für Low-Cut, Mud, Präsenz/De-Esser-Frequenz und Tune nutzen, nicht für Pegel oder Thresholds.
 BEI KORREKTUREN („mehr Hall“, „weniger Zischen“): von der aktuellen Chain ausgehen und nur das Nötige ändern; den Namen ähnlich lassen und "external_plugins" aus der aktuellen Chain unverändert übernehmen, außer der Wunsch betrifft sie. Ein Modul, das eins dieser Plugins ersetzt ("replaces"), bleibt aus – sonst läuft es doppelt (z. B. doppeltes Tuning).
-MEINE PLUGINS (nur wenn oben im Kontext „Meine Plugins“ steht): VoxChain bleibt der Kern. Ein eigenes Plugin nur nehmen, wenn ich danach frage, wenn es etwas kann, was VoxChain nicht kann (Vocoder, Harmonizer, kreative Effekte, Multiband, Resonanzen – Pitch/Formant kann VoxChain selbst), oder wenn es für den Sound klar besser passt; höchstens 4. Nur Namen aus meiner Liste, genau so geschrieben. Übernimmt ein Plugin ein VoxChain-Modul, dieses Modul auf "enabled": false setzen und unter "replaces" eintragen. Die Plugins kommen als Inserts auf dieselbe Spur (keine Sends), also Dry/Wet passend einstellen. VoxChain kann VST3-Plugins (in der Liste mit [VST3] markiert) auch selbst laden: "slot": "pre" (direkt nach Input, mono), "mid" (nach Tone & Air, vor Double/Delay/Hall, mono) oder "post" (nach Delay/Hall, vor dem Limiter, stereo) – für VST3 bevorzugen. FL-eigene Plugins (Fruity …) nur "before"/"after".
+MEINE PLUGINS (nur wenn oben im Kontext „Meine Plugins“ steht): VoxChain bleibt der Kern. Ein eigenes Plugin nur nehmen, wenn ich danach frage, wenn es etwas kann, was VoxChain nicht kann (Vocoder, Harmonizer – Effekte wie Chorus, Stutter und OTT, Resonanzen und Pitch/Formant kann VoxChain selbst), oder wenn es für den Sound klar besser passt; höchstens 4. Nur Namen aus meiner Liste, genau so geschrieben. Übernimmt ein Plugin ein VoxChain-Modul, dieses Modul auf "enabled": false setzen und unter "replaces" eintragen. Die Plugins kommen als Inserts auf dieselbe Spur (keine Sends), also Dry/Wet passend einstellen. VoxChain kann VST3-Plugins (in der Liste mit [VST3] markiert) auch selbst laden: "slot": "pre" (direkt nach Input, mono), "mid" (nach Tone & Air, vor Double/Delay/Hall, mono) oder "post" (nach Delay/Hall, vor dem Limiter, stereo) – für VST3 bevorzugen. FL-eigene Plugins (Fruity …) nur "before"/"after".
 
 ANTWORTFORMAT: genau EIN ```json-Codeblock mit ALLEN Feldern in derselben Struktur wie die aktuelle Chain, zusätzlich "name" (kurz, max. 32 Zeichen), "explanation" (3-6 kurze Sätze auf Deutsch, locker mit „du“: was du gebaut hast und warum, plus 1-2 Tipps) und "external_plugins": eine Liste wie [{"plugin": "Name aus meiner Liste", "slot": "before"/"after" (FL-Insert über/unter VoxChain) oder "pre"/"mid"/"post" (VoxChain-Slot), "replaces": "none" oder das ersetzte Modul (gate, tune, eq, deesser, comp1, comp2, saturation, tone, doubler, delay, reverb, limiter), "settings": "kurze Einstellungen auf Deutsch"}], leer [] wenn keins nötig ist (bei Korrekturen die aktuelle Liste). Außerhalb des Codeblocks gern ein, zwei Sätze."#;
 
@@ -1273,6 +1303,8 @@ fn enum_kind(path: &str) -> Option<fn(&str) -> Option<&'static str>> {
         "mode" if path.starts_with("delay.") => |s| parse_delay_mode(s).map(DelayMode::as_str),
         "mode" => |s| parse_sat(s).map(SatType::as_str),
         "analog_type" => |s| parse_analog(s).map(AnalogType::as_str),
+        "kind" => |s| parse_fx(s).map(FxType::as_str),
+        "rate" => |s| parse_fx_rate(s).map(FxRate::as_str),
         "sync" => |s| parse_sync(s).map(DelaySync::as_str),
         _ => return None,
     })
@@ -1429,6 +1461,38 @@ fn parse_analog(s: &str) -> Option<AnalogType> {
         Some(AnalogType::Iron)
     } else {
         None
+    }
+}
+
+/// An FX name in either language ("Telefon", "tape stop", "Auto-Pan").
+fn parse_fx(s: &str) -> Option<FxType> {
+    let t: String = s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    FxType::from_str_ci(&t).or_else(|| {
+        let has = |w: &str| t.contains(w);
+        Some(match () {
+            _ if has("telefon") || has("phone") || has("radio") => FxType::Phone,
+            _ if has("sweep") || has("filter") => FxType::Sweep,
+            _ if has("pan") => FxType::AutoPan,
+            _ if has("trem") || has("trance") => FxType::Tremolo,
+            _ if has("stut") || has("stotter") => FxType::Stutter,
+            _ if has("tape") => FxType::TapeStop,
+            _ if has("ring") || has("robot") => FxType::Robot,
+            _ if has("wobble") || has("vibrato") => FxType::Wobble,
+            _ if has("multiband") => FxType::Ott,
+            _ => return None,
+        })
+    })
+}
+
+/// "1/8", "1/8 Triole", "1 Takt", "2 bars".
+fn parse_fx_rate(s: &str) -> Option<FxRate> {
+    let t = s.trim().to_lowercase();
+    let bars = t.contains("takt") || t.contains("bar");
+    match t.split_whitespace().next()? {
+        "2" if bars => Some(FxRate::Bars2),
+        "1" if bars => Some(FxRate::Bar),
+        n if t.contains("trio") || t.contains("tripl") => FxRate::from_str_ci(&format!("{}T", n.trim_end_matches('t'))),
+        n => FxRate::from_str_ci(n),
     }
 }
 
@@ -2275,7 +2339,7 @@ mod tests {
         let p = build_app_prompt(&req);
         assert!(p.contains("lucy bedroque") && p.contains("140.0 BPM") && p.contains("\"reverb\""));
         // 1.4: about 12.4 kB, the chain has three more modules (level, stack, new fields)
-        assert!(p.len() < 13800, "prompt too long: {}", p.len());
+        assert!(p.len() < 15000, "prompt too long: {}", p.len());
     }
 
     #[test]
@@ -2527,6 +2591,19 @@ mod tests {
     #[test]
     fn new_settings_reach_schema_prompts_and_pasted_answers() {
         let p = &tool_schema()["properties"];
+        for (t, k) in [("Telefon", FxType::Phone), ("Auto-Pan", FxType::AutoPan), ("tape stop", FxType::TapeStop), ("OTT", FxType::Ott), ("Ringmodulator", FxType::Robot), ("Filter-Sweep", FxType::Sweep)] {
+            assert_eq!(parse_fx(t), Some(k), "{t}");
+        }
+        for &k in FxType::ALL {
+            assert_eq!(parse_fx(k.as_str()), Some(k));
+        }
+        for (t, r) in [("1/8 Triole", FxRate::EighthTriplet), ("1 Takt", FxRate::Bar), ("2 bars", FxRate::Bars2), ("1/16t", FxRate::SixteenthTriplet)] {
+            assert_eq!(parse_fx_rate(t), Some(r), "{t}");
+        }
+        for &r in FxRate::ALL {
+            assert_eq!(parse_fx_rate(r.as_str()), Some(r));
+        }
+        assert_eq!((parse_fx("hall"), parse_fx_rate("schnell")), (None, None));
         assert_eq!(parse_analog("Trafo"), Some(AnalogType::Iron));
         assert_eq!(parse_analog("Röhre"), Some(AnalogType::Tube));
         let modes = |m: &str| p[m]["properties"]["mode"]["enum"].clone();

@@ -22,6 +22,7 @@ pub struct Group {
 pub fn groups() -> Vec<Group> {
     vec![
         Group { title: "Werks-Presets", presets: factory() },
+        Group { title: "Ad-libs", presets: adlibs() },
         Group { title: "Lucy Bedroque · Fête de la Vanille", presets: vanille() },
         Group { title: "che", presets: che() },
         Group { title: "Pz'", presets: pz() },
@@ -202,25 +203,6 @@ fn factory() -> Vec<Preset> {
     out.push(preset(
         "Smooth R&B",
         "Warm und seidig: natürliches Tuning mit 30 ms, bei dem Humanize und Flex Vibrato und Runs frei lassen, sanfte Opto-Kompression, etwas mehr Bauch unten und viel glänzende Air oben. Großzügiger Hall mit Pre-Delay, damit die Wörter trotzdem klar bleiben.",
-        s,
-    ));
-
-    // ------------------------------------------------------------------ Ad-libs
-    let mut s = base();
-    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0, ..Default::default() };
-    s.eq.hpf_hz = 160.0;
-    s.eq.mud_hz = 350.0;
-    s.eq.mud_db = -3.0;
-    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 8.0, relative: true };
-    s.comp1 = comp(-20.0, 6.0, 2.0, 70.0, 4.0, 100.0);
-    s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 8.0, mix_pct: 60.0, ..Default::default() };
-    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0, analog_type: AnalogType::Tube };
-    s.doubler = DoubleS { enabled: true, amount_pct: 60.0, width_pct: 100.0, delay_ms: 20.0, detune_cents: 14.0 };
-    s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 30.0, mix_pct: 20.0, pingpong: true, hpf_hz: 500.0, lpf_hz: 5000.0, duck_pct: 30.0, ..Default::default() };
-    s.reverb = ReverbS { enabled: true, size_pct: 40.0, decay_s: 1.5, predelay_ms: 15.0, damping_hz: 7000.0, hpf_hz: 400.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 10.0, ..Default::default() };
-    out.push(preset(
-        "Ad-Libs Wide",
-        "Für Ad-Libs und Backings: dünner gemacht (Low-Cut 160 Hz, weniger Bass), stark gedoppelt und ganz breit, damit sie um den Lead herum sitzen statt ihn zu verdecken. Mehr Delay als beim Lead, weil Ad-Libs davon leben.",
         s,
     ));
 
@@ -658,6 +640,230 @@ fn pz() -> Vec<Preset> {
     out
 }
 
+// =============================================================================================
+// Ad-libs: thinner and wider than a lead, each with its own effect, so they stand apart from it
+// =============================================================================================
+
+/// Shared starting point: no low end, firm compression, no doubles yet.
+fn adlib_base() -> Settings {
+    let mut s = base();
+    s.gate = GateS { enabled: true, threshold_db: -46.0, range_db: 18.0, attack_ms: 1.0, hold_ms: 40.0, release_ms: 120.0, ..Default::default() };
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 4.0, strength_pct: 100.0, ..Default::default() };
+    s.eq.hpf_hz = 180.0;
+    s.eq.mud_hz = 320.0;
+    s.eq.mud_db = -3.0;
+    s.deesser = DeEssS { enabled: true, freq_hz: 6800.0, threshold_db: -34.0, range_db: 8.0, relative: true };
+    s.comp1 = comp(-22.0, 6.0, 1.5, 60.0, 5.0, 100.0);
+    s.tone = ToneS { enabled: true, low_hz: 220.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0, analog_type: AnalogType::Tube };
+    s
+}
+
+fn adlib_delay(sync: DelaySync, feedback: f32, mix: f32) -> DelayS {
+    DelayS { enabled: true, sync, time_ms: 300.0, feedback_pct: feedback, mix_pct: mix, pingpong: true, hpf_hz: 500.0, lpf_hz: 5000.0, duck_pct: 30.0, ..Default::default() }
+}
+
+fn adlib_hall(size: f32, decay: f32, mix: f32) -> ReverbS {
+    ReverbS { enabled: true, size_pct: size, decay_s: decay, predelay_ms: 15.0, damping_hz: 7000.0, hpf_hz: 400.0, mix_pct: mix, width_pct: 100.0, duck_pct: 10.0, ..Default::default() }
+}
+
+fn adlibs() -> Vec<Preset> {
+    let mut out = Vec::new();
+
+    let mut s = base();
+    s.tune = TuneS { enabled: true, key: Key::C, scale: Scale::Chromatic, retune_ms: 0.0, strength_pct: 100.0, pitch_semi: 0.0, formant_semi: 0.0, humanize_pct: 0.0, flex_pct: 0.0, ..Default::default() };
+    s.eq.hpf_hz = 160.0;
+    s.eq.mud_hz = 350.0;
+    s.eq.mud_db = -3.0;
+    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -34.0, range_db: 8.0, relative: true };
+    s.comp1 = comp(-20.0, 6.0, 2.0, 70.0, 4.0, 100.0);
+    s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 8.0, mix_pct: 60.0, ..Default::default() };
+    s.tone = ToneS { enabled: true, low_hz: 200.0, low_db: -3.0, presence_hz: 3500.0, presence_db: 2.0, presence_q: 0.9, air_hz: 12000.0, air_db: 3.0, analog_pct: 25.0, analog_type: AnalogType::Tube };
+    s.doubler = DoubleS { enabled: true, amount_pct: 60.0, width_pct: 100.0, delay_ms: 20.0, detune_cents: 14.0 };
+    s.delay = DelayS { enabled: true, sync: DelaySync::Eighth, time_ms: 220.0, feedback_pct: 30.0, mix_pct: 20.0, pingpong: true, hpf_hz: 500.0, lpf_hz: 5000.0, duck_pct: 30.0, ..Default::default() };
+    s.reverb = ReverbS { enabled: true, size_pct: 40.0, decay_s: 1.5, predelay_ms: 15.0, damping_hz: 7000.0, hpf_hz: 400.0, mix_pct: 15.0, width_pct: 100.0, duck_pct: 10.0, ..Default::default() };
+    out.push(preset(
+        "Ad-Libs Wide",
+        "Für Ad-Libs und Backings: dünner gemacht (Low-Cut 160 Hz, weniger Bass), stark gedoppelt und ganz breit, damit sie um den Lead herum sitzen statt ihn zu verdecken. Mehr Delay als beim Lead, weil Ad-Libs davon leben.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ phone
+    let mut s = adlib_base();
+    s.fx1 = FxS { amount_pct: 70.0, color_pct: 40.0, ..FxType::Phone.start() };
+    s.delay = adlib_delay(DelaySync::Eighth, 35.0, 22.0);
+    s.reverb = adlib_hall(25.0, 0.8, 8.0);
+    s.output_gain_db = 0.0;
+    out.push(preset(
+        "Telefon-Ruf",
+        "Klingt wie aus dem Handy: nur Mitten, leicht angezerrt, mit 1/8-Echo. Setzt sich klar vom Lead ab, ohne ihm Platz zu nehmen. Mehr Dreck: Effekt-Fenster, Regler „Dreck“.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ rage shout
+    let mut s = adlib_base();
+    s.tune.retune_ms = 0.0;
+    s.comp1 = comp(-26.0, 12.0, 0.5, 40.0, 7.0, 100.0);
+    s.saturation = SatS { enabled: true, mode: SatType::Fuzz, drive_db: 18.0, mix_pct: 45.0, tone_hz: 8000.0, ..Default::default() };
+    s.smooth = smooth(50.0);
+    s.fx1 = FxS { amount_pct: 45.0, ..FxType::Ott.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 45.0, width_pct: 100.0, delay_ms: 14.0, detune_cents: 12.0 };
+    s.delay = adlib_delay(DelaySync::QuarterDotted, 40.0, 20.0);
+    s.reverb = adlib_hall(45.0, 1.6, 12.0);
+    s.limiter.drive_db = 3.0;
+    s.output_gain_db = 1.0;
+    out.push(preset(
+        "Rage-Schrei",
+        "Für Schreie und kurze „ey“, „what“: Fuzz, OTT und harte Kompression machen sie dicht und kaputt, das punktierte Echo trägt sie in den Beat. Smooth nimmt nur das Schrille raus.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ flanger space
+    let mut s = adlib_base();
+    s.fx1 = FxS { amount_pct: 70.0, color_pct: 60.0, mix_pct: 85.0, ..FxType::Flanger.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 40.0, width_pct: 100.0, delay_ms: 18.0, detune_cents: 9.0 };
+    s.delay = adlib_delay(DelaySync::Quarter, 45.0, 22.0);
+    s.reverb = adlib_hall(85.0, 4.0, 28.0);
+    s.delay.throw_pct = 50.0;
+    s.output_gain_db = -0.5;
+    out.push(preset(
+        "Space-Flanger",
+        "Ein langsamer Flanger zieht durch die Stimme, dahinter ein riesiger Hall. Gut für gezogene Wörter und Melodien im Hintergrund; am Ende der Phrase fliegt das Echo weiter.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ robot
+    let mut s = adlib_base();
+    s.tune.retune_ms = 0.0;
+    s.fx1 = FxS { amount_pct: 55.0, color_pct: 45.0, mix_pct: 75.0, ..FxType::Robot.start() };
+    s.fx2 = FxS { amount_pct: 35.0, ..FxType::Ott.start() };
+    s.delay = adlib_delay(DelaySync::Sixteenth, 45.0, 18.0);
+    s.reverb = adlib_hall(30.0, 1.0, 9.0);
+    s.output_gain_db = 3.0;
+    out.push(preset(
+        "Robot",
+        "Metallische Maschinenstimme: harter Tune, dazu ein Ringmodulator und schnelle 1/16-Echos. Der Regler „Tonhöhe“ im Effekt-Fenster ändert den Charakter von brummend bis glockig.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ chipmunk
+    let mut s = adlib_base();
+    s.tune.retune_ms = 0.0;
+    s.tune.pitch_semi = 12.0;
+    s.tune.formant_semi = 2.0;
+    s.eq.hpf_hz = 250.0;
+    s.tone.air_db = 4.0;
+    s.smooth = smooth(50.0);
+    s.fx1 = FxS { amount_pct: 55.0, mix_pct: 60.0, ..FxType::Chorus.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 40.0, width_pct: 100.0, delay_ms: 16.0, detune_cents: 10.0 };
+    s.delay = adlib_delay(DelaySync::EighthDotted, 35.0, 20.0);
+    s.reverb = adlib_hall(50.0, 1.8, 16.0);
+    s.output_gain_db = -1.0;
+    out.push(preset(
+        "Chipmunk-Oktave",
+        "Eine Oktave hoch und klein wie bei Digicore und Hyperpop. Bleibt in der Tonart, du singst ganz normal. Chorus und Double machen sie weich und breit.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ demon
+    let mut s = adlib_base();
+    s.tune.pitch_semi = -12.0;
+    s.tune.formant_semi = -3.0;
+    s.eq.hpf_hz = 90.0;
+    s.eq.mud_db = -2.0;
+    s.saturation = SatS { enabled: true, mode: SatType::Crunch, drive_db: 12.0, mix_pct: 40.0, tone_hz: 6000.0, ..Default::default() };
+    s.tone.low_db = 0.0;
+    s.tone.presence_db = 4.0;
+    s.fx1 = FxS { rate: FxRate::Bar, amount_pct: 55.0, mix_pct: 60.0, ..FxType::Phaser.start() };
+    s.delay = adlib_delay(DelaySync::Half, 30.0, 18.0);
+    s.delay.lpf_hz = 2500.0;
+    s.reverb = adlib_hall(70.0, 3.0, 20.0);
+    s.reverb.damping_hz = 3500.0;
+    s.output_gain_db = 1.5;
+    out.push(preset(
+        "Dämon tief",
+        "Eine Oktave tiefer mit dunkler, großer Stimme und finsterem Hall. Leise unter den Lead legen oder allein für Intro und Drop. Die Tonart bleibt gleich.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ whisper
+    let mut s = adlib_base();
+    s.gate.enabled = false;
+    s.tune.enabled = false;
+    s.eq.hpf_hz = 260.0;
+    s.tone.air_db = 6.0;
+    s.tone.presence_db = 1.0;
+    s.smooth = smooth(45.0);
+    s.fx1 = FxS { amount_pct: 60.0, color_pct: 60.0, ..FxType::Ott.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 70.0, width_pct: 100.0, delay_ms: 24.0, detune_cents: 6.0 };
+    s.reverb = adlib_hall(55.0, 2.2, 18.0);
+    s.output_gain_db = 0.0;
+    out.push(preset(
+        "Flüstern",
+        "Für geflüsterte Dopplungen: OTT holt jedes Detail nach vorne, viel Air und ganz breit links und rechts. Kein Tune, weil Flüstern keinen Ton hat. Sprich nah ans Mikro.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ panner
+    let mut s = adlib_base();
+    s.fx1 = FxS { rate: FxRate::Eighth, amount_pct: 90.0, color_pct: 25.0, ..FxType::AutoPan.start() };
+    s.delay = adlib_delay(DelaySync::EighthDotted, 45.0, 25.0);
+    s.reverb = adlib_hall(40.0, 1.5, 12.0);
+    s.output_gain_db = 0.0;
+    out.push(preset(
+        "Links-Rechts",
+        "Die Stimme springt im Takt zwischen links und rechts, das Echo hinterher. Am besten auf Kopfhörern und für kurze Einwürfe, der Lead bleibt in der Mitte.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ stutter glitch
+    let mut s = adlib_base();
+    s.tune.retune_ms = 0.0;
+    s.saturation = SatS { enabled: true, mode: SatType::Bitcrush, drive_db: 4.0, mix_pct: 35.0, bits: 7.0, rate_hz: 9000.0, tone_hz: 9000.0 };
+    s.fx1 = FxS { rate: FxRate::Sixteenth, amount_pct: 15.0, ..FxType::Stutter.start() };
+    s.fx2 = FxS { rate: FxRate::Bar, amount_pct: 45.0, mix_pct: 60.0, ..FxType::Phaser.start() };
+    s.delay = adlib_delay(DelaySync::Eighth, 30.0, 15.0);
+    s.reverb = adlib_hall(35.0, 1.2, 10.0);
+    s.output_gain_db = 1.5;
+    out.push(preset(
+        "Glitch-Stutter",
+        "Zerhackt die Stimme im 1/16-Raster und wiederholt die Stücke, dazu etwas Bitcrush. Für einzelne Wörter: FX 1 ausschalten und nur dort per Automation an.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ trance gate
+    let mut s = adlib_base();
+    s.fx1 = FxS { rate: FxRate::Sixteenth, amount_pct: 95.0, color_pct: 60.0, ..FxType::Tremolo.start() };
+    s.fx2 = FxS { rate: FxRate::Bars2, amount_pct: 60.0, color_pct: 25.0, ..FxType::Sweep.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 50.0, width_pct: 100.0, delay_ms: 20.0, detune_cents: 10.0 };
+    s.delay = adlib_delay(DelaySync::Quarter, 35.0, 16.0);
+    s.reverb = adlib_hall(75.0, 3.2, 24.0);
+    s.output_gain_db = 3.0;
+    out.push(preset(
+        "Trance-Gate",
+        "Lange Töne werden im 1/16-Takt gehackt, während ein Filter langsam auf- und zugeht. Für gehaltene „ahh“ und „ohh“ hinter der Hook.",
+        s,
+    ));
+
+    // ------------------------------------------------------------------ underwater
+    let mut s = adlib_base();
+    s.eq.lpf_hz = 3000.0;
+    s.eq.hpf_hz = 140.0;
+    s.tone.enabled = false;
+    s.fx1 = FxS { rate: FxRate::Quarter, amount_pct: 45.0, color_pct: 60.0, ..FxType::Wobble.start() };
+    s.doubler = DoubleS { enabled: true, amount_pct: 45.0, width_pct: 90.0, delay_ms: 22.0, detune_cents: 10.0 };
+    s.delay = adlib_delay(DelaySync::Quarter, 40.0, 18.0);
+    s.reverb = adlib_hall(80.0, 3.8, 30.0);
+    s.reverb.damping_hz = 4000.0;
+    s.output_gain_db = 1.5;
+    out.push(preset(
+        "Unterwasser",
+        "Dumpf, wabernd und weit weg, als käme die Stimme aus dem Pool. Gut für Intros, Bridges und Antworten hinter einem trockenen Lead.",
+        s,
+    ));
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -680,7 +886,7 @@ mod tests {
                 assert!(p.spec.explanation.chars().count() < 700, "{} explanation too long", p.spec.name);
             }
         }
-        assert_eq!(names.len(), 10 + 7 + 3 + 1);
+        assert_eq!(names.len(), 9 + 12 + 7 + 3 + 1);
     }
 
     #[test]
@@ -700,6 +906,7 @@ mod tests {
                 (matches!(s.saturation.mode, SatType::Fuzz | SatType::Bitcrush), "fuzz/bitcrush"),
                 (s.gate.breath_db > 0.0, "de-breath"),
                 (s.smooth.enabled, "smooth"),
+                (s.fx1.enabled || s.fx2.enabled, "fx"),
             ]
             .into_iter()
             .filter_map(|(on, name)| on.then_some(name))
@@ -712,6 +919,11 @@ mod tests {
                 "Fête de la Vanille" | "I Am, She Is, We Are" => &["stack", "smooth"],
                 "How to Pretend" | "Knot Me" | "Pretty Peach" | "Tell U Sum" => &["stack", "throw", "smooth"],
                 "Hot Boy" => &["smooth"],
+                "Rage-Schrei" => &["fuzz/bitcrush", "smooth", "fx"],
+                "Space-Flanger" => &["throw", "fx"],
+                "Chipmunk-Oktave" | "Flüstern" => &["smooth", "fx"],
+                "Glitch-Stutter" => &["fuzz/bitcrush", "fx"],
+                "Telefon-Ruf" | "Robot" | "Dämon tief" | "Links-Rechts" | "Trance-Gate" | "Unterwasser" => &["fx"],
                 _ => &[],
             };
             assert_eq!(used, want, "{}", p.name);

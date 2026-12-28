@@ -1,12 +1,13 @@
 //! The plugin window in the "Clear Grape" look: header with the preset LCD, the AI prompt
-//! line, one row of twelve identical modules in signal order (each with its three main
+//! line, one row of thirteen identical modules in signal order (each with its three main
 //! knobs; a click on the name opens all settings), and meters, spectrum and analysis at the
 //! bottom. Everything explanatory lives in the help window.
 
 use crate::ai::{build_app_prompt, names_match, parse_pasted, AiJob, AiMode, AiRequest, AiStatus, Config, VoiceProfile, BEAT_FIT_PROMPT, MODELS};
 use crate::dsp::analyzer::{note_name, AnalysisResult, NOTE_NAMES};
 use crate::host::{scan, SlotJob, SlotPos, SlotView, NUM_SLOTS};
-use crate::model::{ranges, ChainSpec, ExternalStep, Key, SatType, Scale, Settings, Slot, TuneS};
+use crate::check::{self, Tip};
+use crate::model::{ranges, ChainSpec, ExternalStep, FxType, Key, SatType, Scale, Settings, Slot, TuneS};
 use crate::params::{AbSide, HistoryItem, VoxParams};
 use crate::spectrum::SpectrumView;
 use crate::theme::{self, *};
@@ -14,7 +15,7 @@ use crate::user_presets::{self, UserPreset};
 use crate::{plugins, presets, Shared, ANALYSIS_NONE, ANALYSIS_START, ANALYSIS_STOP};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
-use nice_plug::prelude::{BoolParam, Enum, EnumParam};
+use nice_plug::prelude::{BoolParam, Enum, EnumParam, Param};
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, KeyCapture, NiceEguiApp, RepaintNotifier};
 use parking_lot::Mutex;
 use std::cell::Cell;
@@ -78,6 +79,13 @@ const HELP: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Tipps (Stimme prüfen)",
+        &[
+            "Nach dem Analysieren steht neben dem Knopf, wie viele Tipps es gibt. Sie zeigen, was an deiner Aufnahme auffällt, z. B. „Mulmig um 300 Hz“, und beheben es per Klick. Ohne KI und ohne Internet.",
+            "Ein Preset überschreibt diese Einstellungen: erst das Preset wählen, dann die Tipps übernehmen.",
+        ],
+    ),
+    (
         "Beat verbinden (Sidechain)",
         &[
             "Beat und Vocals liegen auf eigenen Mixer-Tracks, VoxChain sitzt auf dem Vocal-Track.",
@@ -90,6 +98,7 @@ const HELP: &[(&str, &[&str])] = &[
     (
         "Presets",
         &[
+            "Ad-libs haben eine eigene Gruppe: VoxChain auf die Ad-lib-Spur legen und dort eins davon wählen.",
             "Werks-Presets sind nach Sound benannt. Die Artist-Presets (Lucy Bedroque, che, Pz') sind eigene Annäherungen, keine Original-Settings.",
             "Eigene Presets: Preset-Display › „+ Aktuelle speichern…“. Mit „Plugin-Slots mitspeichern“ kommen deine geladenen VST3s samt Einstellungen mit (🔌). ✖ zweimal klicken = Löschen.",
             "Die Dateien liegen in %APPDATA%\\VoxChain\\Presets. Ihr Inhalt lässt sich auch mit „Antwort einfügen“ als Chain laden.",
@@ -157,6 +166,14 @@ const HELP: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Effekte",
+        &[
+            "Zwölf Effekte in zwei Plätzen, FX 1 läuft in FX 2: Chorus, Flanger, Phaser, Wobble, Auto-Pan, Tremolo, Stutter, Filter-Sweep, Telefon, Robot, OTT und Tape-Stop. Klick auf „Effekt“ öffnet beide.",
+            "Sie laufen im Tempo von FL. Delay und Hall hören den Effekt mit.",
+            "Nur für ein Wort: den Schalter FX 1 oder FX 2 einmal klicken, dann in FL Tools › Last tweaked › Create automation clip.",
+        ],
+    ),
+    (
         "Throw & Rückwärts (Delay, Hall)",
         &[
             "Throw: Am Ende jeder Phrase werden die Echos bzw. der Hall frei und länger, wie ein Delay-Throw von Hand. Die Throw-Länge im Delay gilt für beide.",
@@ -193,7 +210,7 @@ const HELP: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The twelve modules, in signal order.
+/// The modules, in signal order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Module {
     Gate,
@@ -205,6 +222,7 @@ enum Module {
     Sat,
     Tone,
     Double,
+    Fx,
     Delay,
     Hall,
     Limiter,
@@ -223,6 +241,7 @@ impl Module {
             Module::Sat => "Sättigung",
             Module::Tone => "Tone & Air",
             Module::Double => "Double",
+            Module::Fx => "Effekt",
             Module::Delay => "Delay",
             Module::Hall => "Hall",
             Module::Limiter => "Limiter",
@@ -235,6 +254,7 @@ impl Module {
             Module::DeEss => "De-Esser",
             Module::Fet => "Kompressor 1 · FET",
             Module::Opto => "Kompressor 2 · Opto",
+            Module::Fx => "Effekte",
             m => m.name(),
         }
     }
@@ -250,6 +270,7 @@ impl Module {
             Module::Sat => &p.sat_on,
             Module::Tone => &p.tone_on,
             Module::Double => &p.dbl_on,
+            Module::Fx => &p.fx1_on,
             Module::Delay => &p.dly_on,
             Module::Hall => &p.rev_on,
             Module::Limiter => &p.lim_on,
@@ -537,6 +558,8 @@ pub struct VoxGui {
     detail: Option<Module>,
     /// the Auto-Level settings are open
     show_level: bool,
+    /// tips from the last analysis
+    show_tips: bool,
     /// since when the beat input has been silent while FL plays
     beat_silent_since: Option<Instant>,
     level: LevelWatch,
@@ -563,8 +586,8 @@ impl VoxGui {
                 active_rms_db: -21.3,
                 loud_db: -15.2,
                 peak_db: -5.8,
-                noise_floor_db: -61.0,
-                bands_db: vec![-6.0, -5.5, -7.0, -14.0, -22.0, -31.0],
+                noise_floor_db: -49.0,
+                bands_db: vec![-6.0, -1.0, -7.0, -14.0, -20.0, -29.0],
                 note_low: Some(50.0),
                 note_median: Some(57.0),
                 note_high: Some(64.0),
@@ -640,6 +663,7 @@ impl VoxGui {
             info_new: false,
             detail: None,
             show_level: false,
+            show_tips: false,
             beat_silent_since: None,
             level: LevelWatch::default(),
         };
@@ -1383,6 +1407,13 @@ impl VoxGui {
         if self.detail.is_some() {
             self.detail_window(&ctx, &setter);
         }
+        if self.detail != Some(Module::Tone) {
+            // listening to Smooth ends with its window, however it was closed
+            self.shared.sm_listen.store(false, Ordering::Relaxed);
+        }
+        if self.show_tips {
+            self.tips_window(&ctx, &setter);
+        }
         if self.show_level {
             self.level_window(&ctx, &setter);
         }
@@ -1560,7 +1591,7 @@ impl VoxGui {
                 ui.horizontal_top(|ui| {
                     let separator = |ui: &mut Ui| {
                         ui.add_space(6.0);
-                        let (r, _) = ui.allocate_exact_size(vec2(1.0, 250.0), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(1.0, 325.0), Sense::hover());
                         ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.16)));
                         ui.add_space(6.0);
                     };
@@ -1574,7 +1605,7 @@ impl VoxGui {
                             .map(|p| text_width(painter, &p.label, &button_font) + 18.0)
                             .fold(text_width(painter, g.title, &bold(12.0)) + 4.0, f32::max);
                         ui.vertical(|ui| {
-                            ui.set_width(widest.clamp(130.0, 230.0));
+                            ui.set_width(widest.clamp(96.0, 230.0));
                             menu_header(ui, g.title);
                             for (pi, p) in g.presets.iter().enumerate() {
                                 let r = ui.add(egui::Button::selectable(p.spec.name == name, p.label.as_str()).min_size(vec2(ui.available_width(), 0.0)));
@@ -1596,7 +1627,7 @@ impl VoxGui {
                             open_save = true;
                             ui.close();
                         }
-                        egui::ScrollArea::vertical().id_salt("user_presets").max_height(228.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("user_presets").max_height(300.0).show(ui, |ui| {
                             for (i, up) in self.user_presets.iter().enumerate() {
                                 let short: String = if up.spec.name.chars().count() > 22 {
                                     up.spec.name.chars().take(21).chain(std::iter::once('…')).collect()
@@ -1888,7 +1919,7 @@ impl VoxGui {
             items.push(RackItem::Module(m));
         }
         inserts(&mut items, SlotPos::Mid);
-        for m in [Module::Double, Module::Delay, Module::Hall] {
+        for m in [Module::Double, Module::Fx, Module::Delay, Module::Hall] {
             items.push(RackItem::Module(m));
         }
         inserts(&mut items, SlotPos::Post);
@@ -1902,7 +1933,7 @@ impl VoxGui {
             RackItem::Module(_) => 0.0,
         };
         let fixed: f32 = items.iter().map(fixed_w).sum();
-        let mw = ((inner.width() - fixed - gap * (items.len() as f32 - 1.0)) / 12.0).floor();
+        let mw = ((inner.width() - fixed - gap * (items.len() as f32 - 1.0)) / 13.0).floor();
         let free = slots.first_free();
         let mut action: Option<SlotAction> = None;
         let mut x = inner.left();
@@ -1942,6 +1973,7 @@ impl VoxGui {
             .on_hover_text("Alle Einstellungen");
         if hr.clicked() {
             self.detail = if open { None } else { Some(m) };
+            self.show_tips = false;
             self.show_level = false;
         }
         let name_col = if hr.hovered() || open {
@@ -1956,11 +1988,12 @@ impl VoxGui {
             let size = fit_size(&painter, &tag, lcd_font(16.0), r.width() - 16.0, 16.0, 11.0);
             lcd_tag(&painter, pos2(r.center().x, r.top() + 38.0), &tag, size);
         }
-        // Stack and Smooth live in another module's window; their on/off sits where other modules
+        // Stack, Smooth and the second effect live in another module's window; their on/off sits where other modules
         // show a tag
         let extra = match m {
             Module::Double => Some((&p.stk_on, "Stack", STACK_TIP)),
             Module::Tone => Some((&p.sm_on, "Smooth", SMOOTH_TIP)),
+            Module::Fx => Some((&p.fx2_on, "FX 2", FX2_TIP)),
             _ => None,
         };
         if let Some((param, label, tip)) = extra {
@@ -2039,6 +2072,9 @@ impl VoxGui {
             (Module::Double, 0) => kn!(p.dbl_amount, "Amount"),
             (Module::Double, 1) => kn!(p.dbl_width, "Width"),
             (Module::Double, _) => kn!(p.dbl_detune, "Detune"),
+            (Module::Fx, 0) => kn!(p.fx1_type, "Art"),
+            (Module::Fx, 1) => kn!(p.fx1_amount, "Stärke"),
+            (Module::Fx, _) => kn!(p.fx1_mix, "Mix"),
             (Module::Delay, 0) => kn!(p.dly_sync, "Time"),
             (Module::Delay, 1) => kn!(p.dly_feedback, "Feedback"),
             (Module::Delay, _) => kn!(p.dly_mix, "Mix"),
@@ -2316,14 +2352,36 @@ impl VoxGui {
                 if button_sized(ui, "Stop", Btn::Special, true, inner.width(), 34.0).clicked() {
                     self.stop_analysis(waiting);
                 }
-            } else if button_sized(ui, "Analysieren", Btn::Special, true, inner.width(), 34.0)
-                .on_hover_text("Starten, dann den Song in FL abspielen (bis 30 s)")
-                .clicked()
-            {
-                self.shared.analysis_cmd.store(ANALYSIS_START, Ordering::Release);
-                self.analysis_started = Some(Instant::now());
-                self.status = None;
+                return;
             }
+            let heard = self.params.ai.read().analysis.as_ref().is_some_and(|a| a.vocal_present);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let tips_w = if heard { 84.0 } else { 0.0 };
+                let w = inner.width() - if heard { tips_w + 6.0 } else { 0.0 };
+                if button_sized(ui, "Analysieren", Btn::Special, true, w, 34.0)
+                    .on_hover_text("Starten, dann den Song in FL abspielen (bis 30 s)")
+                    .clicked()
+                {
+                    self.shared.analysis_cmd.store(ANALYSIS_START, Ordering::Release);
+                    self.analysis_started = Some(Instant::now());
+                    self.status = None;
+                    self.show_tips = false;
+                }
+                if heard {
+                    let n = self.tips().len();
+                    let kind = if n == 0 { Btn::Secondary } else { Btn::Primary };
+                    let label = match n {
+                        0 => "Passt".to_string(),
+                        1 => "1 Tipp".to_string(),
+                        n => format!("{n} Tipps"),
+                    };
+                    if button_sized(ui, &label, kind, true, tips_w, 34.0).on_hover_text("Was an deiner Stimme auffällt und wie du es behebst, ohne KI").clicked() {
+                        self.show_tips = !self.show_tips;
+                        self.detail = None;
+                    }
+                }
+            });
         });
         let bottom = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 37.0), vec2(inner.width(), 37.0));
         let lr = Rect::from_min_max(pos2(inner.left(), top.bottom() + 6.0), pos2(inner.right(), bottom.top() - 6.0));
@@ -2356,6 +2414,67 @@ impl VoxGui {
                 }
             }
         });
+    }
+
+    /// Tips for the analysed voice at the current settings.
+    fn tips(&self) -> Vec<Tip> {
+        let s = self.live_settings();
+        self.params.ai.read().analysis.as_ref().map(|a| check::tips(a, &s)).unwrap_or_default()
+    }
+
+    /// The tips without the AI: what stands out in the voice, each with its fix.
+    fn tips_window(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
+        let tips = self.tips();
+        let mut open = true;
+        let mut apply: Option<(String, Settings)> = None;
+        egui::Window::new("Stimme geprüft")
+            .id(egui::Id::unique("tips"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 120.0))
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                if tips.is_empty() {
+                    ui.label(RichText::new("Passt! An deiner Stimme fällt gerade nichts auf.").font(bold(14.0)).color(TEXT));
+                }
+                for (i, t) in tips.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(vec2(340.0, 20.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(340.0);
+                            ui.label(RichText::new(&t.title).font(bold(14.0)).color(TEXT));
+                            ui.label(RichText::new(&t.text).color(TEXT_DIM));
+                        });
+                        if let Some((label, s)) = &t.fix {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if button_sized(ui, label, Btn::Primary, true, 140.0, 30.0).on_hover_text("Übernehmen. Der Pfeil neben A/B nimmt es zurück.").clicked() {
+                                    apply = Some((format!("Übernommen: {label}"), *s));
+                                }
+                            });
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Aus der letzten Analyse, verglichen mit einer durchschnittlichen Stimme. Dein Ohr entscheidet.").font(body(12.0)).color(TEXT_FAINT));
+            });
+        if let Some((what, s)) = apply {
+            // an own step to undo; the chain keeps its name and counts as changed
+            let before = self.snap();
+            let base = self.baseline();
+            self.push_undo(before);
+            self.redo.clear();
+            self.apply_settings(setter, &s);
+            if let Some(a) = self.applied.as_mut() {
+                a.base = base;
+            }
+            self.set_status(format!("✔ {what}"), StatusKind::Ok);
+        }
+        if !open {
+            self.show_tips = false;
+        }
     }
 
     fn stop_analysis(&mut self, waiting: bool) {
@@ -2518,10 +2637,6 @@ impl VoxGui {
 
     /// All settings of one module.
     fn detail_window(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
-        if self.detail != Some(Module::Tone) {
-            // listening to Smooth ends with its window
-            self.shared.sm_listen.store(false, Ordering::Relaxed);
-        }
         let Some(m) = self.detail else {
             return;
         };
@@ -2537,6 +2652,10 @@ impl VoxGui {
             .show(ctx, |ui| {
                 ui.set_width(detail_width(m));
                 let on = m.on_param(&p).value();
+                if m == Module::Fx {
+                    fx_section(ui, setter, &p);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     switch(ui, setter, m.on_param(&p), vec2(34.0, 22.0));
                     ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
@@ -3410,6 +3529,8 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.dbl_delay, "Delay");
             kn!(p.dbl_detune, "Detune");
         }
+        // its two rows come from `fx_section`
+        Module::Fx => {}
         Module::Delay => {
             enum_select(ui, setter, &p.dly_sync, "Sync", 112.0, None);
             enum_select(ui, setter, &p.dly_mode, "Modus", 104.0, None);
@@ -3464,6 +3585,7 @@ fn detail_width(m: Module) -> f32 {
         Module::Tone => row(8.0, &[88.0]),
         // the Stack's "In Tonart" row
         Module::Double => row(3.0, &[76.0]),
+        Module::Fx => row(3.0, &[46.0, FX_TYPE_W, FX_RATE_W]),
         Module::Delay => row(3.0, &[112.0, 104.0, 76.0]),
         Module::Hall => row(5.0, &[]),
     };
@@ -3479,7 +3601,7 @@ const DETAIL_CELL_H: f32 = 46.0 + 5.0 + 31.0;
 const SCALE_NAMES: [&str; 6] = ["Chromatisch", "Dur", "Moll", "Harmonisch Moll", "Dur pentatonisch", "Moll pentatonisch"];
 
 /// Dropdown for an enum parameter, in a cell as tall as a knob.
-fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter, p: &EnumParam<T>, label: &str, w: f32, names: Option<&[&str]>) {
+fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter, p: &EnumParam<T>, label: &str, w: f32, names: Option<&[&str]>) -> Option<T> {
     let variants = T::variants();
     let name = |i: usize| names.and_then(|n| n.get(i).copied()).unwrap_or(variants[i]);
     let cur = p.value().to_index();
@@ -3487,7 +3609,8 @@ fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter,
         ui.set_min_size(vec2(w, DETAIL_CELL_H));
         ui.add_space(10.0);
         let mut sel = cur;
-        egui::ComboBox::from_id_salt(("enum", label))
+        egui::ComboBox::from_id_salt(("enum", label, p.name()))
+            .height(440.0)
             .selected_text(name(cur))
             .width(w - 6.0)
             .show_ui(ui, |ui| {
@@ -3502,8 +3625,79 @@ fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter,
             setter.set_parameter(p, T::from_index(sel));
             setter.end_set_parameter(p);
         }
-    });
+        (sel != cur).then(|| T::from_index(sel))
+    })
+    .inner
 }
+
+const FX_TYPE_W: f32 = 116.0;
+const FX_RATE_W: f32 = 100.0;
+
+/// What an effect does, and the names of its two character controls.
+fn fx_labels(k: FxType) -> (&'static str, &'static str, &'static str) {
+    match k {
+        FxType::Chorus => ("Macht die Stimme weich und breit, wie mehrere Sänger.", "Stärke", "Dichte"),
+        FxType::Flanger => ("Zieht metallisch durch die Stimme, wie ein Düsenjet.", "Stärke", "Feedback"),
+        FxType::Phaser => ("Weiches, kreisendes Wabern.", "Stärke", "Feedback"),
+        FxType::Wobble => ("Die Tonhöhe eiert im Takt, wie eine alte Kassette.", "Stärke", "Stereo"),
+        FxType::AutoPan => ("Die Stimme wandert im Takt zwischen links und rechts.", "Stärke", "Härte"),
+        FxType::Tremolo => ("Hackt die Lautstärke im Takt (hart = Trance-Gate).", "Stärke", "Härte"),
+        FxType::Stutter => ("Wiederholt kurze Stücke im Takt. Zerhackt Wörter, darum am besten nur für einzelne Stellen automatisieren.", "Anzahl", "Ausklang"),
+        FxType::Sweep => ("Ein Filter geht im Takt zu und wieder auf.", "Stärke", "Resonanz"),
+        FxType::Phone => ("Klingt wie durchs Telefon oder Radio.", "Stärke", "Dreck"),
+        FxType::Robot => ("Metallische Maschinenstimme.", "Stärke", "Tonhöhe"),
+        FxType::Ott => ("Zieht Leises hoch und drückt Lautes runter: dicht, hell und nah.", "Stärke", "Helligkeit"),
+        FxType::TapeStop => ("Bremst die Stimme bis zum Stillstand, danach ist sie stumm, bis du ausschaltest. Nur zum Automatisieren.", "Tiefe", "Kurve"),
+    }
+}
+
+/// The two effect units: type, tempo and three knobs each.
+fn fx_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
+    let units = [
+        ("1", &p.fx1_on, &p.fx1_type, &p.fx1_rate, &p.fx1_amount, &p.fx1_color, &p.fx1_mix),
+        ("2", &p.fx2_on, &p.fx2_type, &p.fx2_rate, &p.fx2_amount, &p.fx2_color, &p.fx2_mix),
+    ];
+    for (n, on_p, kind_p, rate_p, amount_p, color_p, mix_p) in units {
+        let on = on_p.value();
+        let kind = kind_p.value();
+        let (what, amount, color) = fx_labels(kind);
+        if n == "2" {
+            ui.add_space(4.0);
+            ui.separator();
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+            ui.allocate_ui_with_layout(vec2(46.0, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
+                ui.set_min_size(vec2(46.0, DETAIL_CELL_H));
+                ui.add_space(12.0);
+                switch(ui, setter, on_p, vec2(34.0, 22.0));
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("FX {n}")).font(bold(12.0)).color(if on { TEXT } else { TEXT_DIM }));
+            });
+            if let Some(k) = enum_select(ui, setter, kind_p, "Effekt", FX_TYPE_W, None) {
+                // a picked effect starts at values that suit it
+                let s = k.start();
+                setter.begin_set_parameter(rate_p);
+                setter.set_parameter(rate_p, s.rate);
+                setter.end_set_parameter(rate_p);
+                for (param, v) in [(amount_p, s.amount_pct), (color_p, s.color_pct), (mix_p, s.mix_pct)] {
+                    setter.begin_set_parameter(param);
+                    setter.set_parameter(param, v);
+                    setter.end_set_parameter(param);
+                }
+            }
+            ui.add_enabled_ui(kind.uses_rate(), |ui| {
+                enum_select(ui, setter, rate_p, "Tempo", FX_RATE_W, None);
+            });
+            knob(ui, setter, amount_p, amount, on, 46.0, KnobLabel::Always);
+            knob(ui, setter, color_p, color, on, 46.0, KnobLabel::Always);
+            knob(ui, setter, mix_p, "Mix", on, 46.0, KnobLabel::Always);
+        });
+        ui.label(RichText::new(what).font(body(12.0)).color(TEXT_DIM));
+    }
+}
+
+const FX2_TIP: &str = "Zweiter Effekt, läuft nach dem ersten.";
 
 /// On/off LED pill with a label, in a cell as tall as a knob. Returns the pill (for a tooltip).
 fn bool_cell(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, label: &str) -> egui::Response {
@@ -3812,7 +4006,7 @@ mod tests {
 
     #[test]
     fn help_covers_the_new_features_briefly() {
-        for t in ["REC", "Stimmton", "Stack", "Smooth", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
+        for t in ["REC", "Stimmton", "Tipps", "Effekte", "Stack", "Smooth", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
             let i = help_index(t).unwrap_or_else(|| panic!("help section {t}"));
             assert!(HELP[i].1.len() <= 3, "{t}: at most 3 lines");
         }

@@ -1,6 +1,7 @@
 //! VoxChain AI — all-in-one vocal chain plugin with an AI mix assistant.
 
 pub mod ai;
+pub mod check;
 pub mod dsp;
 pub mod gui;
 pub mod host;
@@ -380,11 +381,17 @@ impl Plugin for VoxChain {
         let sc = &mut *self.scratch;
         let scope_on = self.editor_state.is_open();
 
+        let fx_lag = total_latency(dsp, &slots) as usize;
         let mut start = 0;
         while start < n {
             let end = (start + BLOCK).min(n);
             let len = end - start;
             let s = self.params.settings();
+            dsp.set_song_pos(
+                host_t.pos_beats.filter(|_| host_t.playing).map(|b| b + start as f64 / host_t.sample_rate * tempo / 60.0),
+                tempo,
+                fx_lag,
+            );
             dsp.set_throw_now(self.params.dly_throw_now.value());
             dsp.set_smooth_listen(scope_on && !self.offline && s.smooth.enabled && self.shared.sm_listen.load(Ordering::Relaxed));
             dsp.set(&s, tempo);
@@ -754,7 +761,7 @@ mod tests {
             Some(ParamValue::Bool(b)) => Some(*b),
             _ => None,
         };
-        for id in ["ds_rel", "tune_rec", "lvl_on", "stk_on", "lvl_fast"] {
+        for id in ["ds_rel", "tune_rec", "lvl_on", "stk_on", "lvl_fast", "fx1_on", "fx2_on"] {
             assert_eq!(bool_of(id), Some(false), "{id}");
         }
         assert_eq!(bool_of("stk_inkey"), Some(true));

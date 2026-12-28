@@ -10,6 +10,7 @@ pub mod analyzer;
 pub mod biquad;
 pub mod color;
 pub mod dynamics;
+pub mod fx;
 pub mod mix;
 pub mod pitch;
 pub mod space;
@@ -20,6 +21,7 @@ use crate::model::{AnalogType, DelayMode, SatType, Settings, Slope};
 use analyzer::{AnalysisSummary, Analyzer};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
+use fx::{FxParams, FxUnit, SongPos};
 use mix::MixAnalyzer;
 use pitch::{nearest_note, scale_mask};
 use tune::Tuner;
@@ -145,6 +147,9 @@ pub struct VoxDsp {
     smooth: Suppressor,
     stacker: Stacker,
     dbl: Doubler,
+    fx: [FxUnit; 2],
+    /// song position for the effects (None while the host stands still)
+    song: Option<SongPos>,
     ducker: Ducker,
     delay: StereoDelay,
     throw_send: ThrowSend,
@@ -217,6 +222,8 @@ impl VoxDsp {
             smooth: Suppressor::new(sr),
             stacker: Stacker::new(sr),
             dbl: Doubler::new(sr),
+            fx: [FxUnit::new(sr), FxUnit::new(sr)],
+            song: None,
             ducker: Ducker::new(sr),
             delay: StereoDelay::new(sr),
             throw_send: ThrowSend::new(sr),
@@ -273,6 +280,7 @@ impl VoxDsp {
         self.smooth.reset();
         self.stacker.reset();
         self.dbl.reset();
+        self.fx.iter_mut().for_each(|f| f.reset());
         self.ducker.reset();
         self.delay.reset();
         self.throw_send.reset();
@@ -368,6 +376,18 @@ impl VoxDsp {
             d.detune_cents,
         );
 
+        for (unit, f) in self.fx.iter_mut().zip([&s.fx1, &s.fx2]) {
+            let p = FxParams {
+                on: f.enabled,
+                kind: f.kind,
+                beats: f.rate.beats(),
+                amount: f.amount_pct / 100.0,
+                color: f.color_pct / 100.0,
+                mix: f.mix_pct / 100.0,
+            };
+            unit.set(p, if tempo.is_finite() && tempo > 20.0 { tempo as f32 } else { 120.0 }, self.song);
+        }
+
         self.dly_on = s.delay.enabled;
         let d = &s.delay;
         let tempo = if tempo.is_finite() && tempo > 20.0 { tempo as f32 } else { 120.0 };
@@ -409,6 +429,15 @@ impl VoxDsp {
 
         self.lim.enabled = s.limiter.enabled;
         self.lim.set_params(s.limiter.drive_db, s.limiter.ceiling_db, s.limiter.release_ms, sr);
+    }
+
+    /// Song position of the block that comes next, in quarter notes (None: not playing);
+    /// `latency` = samples until its audio is heard. Takes effect with the next `set`.
+    pub fn set_song_pos(&mut self, beats: Option<f64>, tempo: f64, latency: usize) {
+        self.song = beats.filter(|b| b.is_finite()).map(|host| SongPos {
+            host,
+            heard: host - latency as f64 / self.sr as f64 * tempo.max(20.0) / 60.0,
+        });
     }
 
     /// The "Throw" switch: what is sung while it is on echoes. Takes effect with the next `set`.
@@ -632,6 +661,12 @@ impl VoxDsp {
             ol += sl;
             or += sr;
             fx += 0.5 * (sl + sr);
+        }
+        for unit in self.fx.iter_mut().filter(|u| u.is_active()) {
+            let before = 0.5 * (ol + or);
+            (ol, or) = unit.process(ol, or);
+            // echoes and reverb hear the effect too
+            fx += 0.5 * (ol + or) - before;
         }
         let dly = self.delay.is_active();
         let rev = self.reverb.is_active();

@@ -147,6 +147,8 @@ fn base() -> Settings {
 
 fn all_on() -> Settings {
     let mut s = Settings::default();
+    s.fx1 = voxchain::model::FxType::Chorus.start();
+    s.fx2 = voxchain::model::FxType::Ott.start();
     s.gate.enabled = true;
     s.tune.enabled = true;
     s.tune.scale = Scale::Minor;
@@ -228,6 +230,11 @@ fn main() {
         let mut s = base();
         s.smooth.enabled = true;
         cases.push(("smooth", s));
+        for &kind in voxchain::model::FxType::ALL {
+            let mut s = Settings::default();
+            s.fx1 = kind.start();
+            cases.push((kind.as_str(), s));
+        }
         let mut s = base();
         s.level.enabled = true;
         s.level.beat_follow_pct = 50.0;

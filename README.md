@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.6-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.7-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.6-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.7-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,15 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.7
+
+- **Effekte**: neues Modul mit zwei Plätzen und zwölf Effekten im FL-Tempo – Chorus, Flanger, Phaser, Wobble, Auto-Pan, Tremolo, Stutter, Filter-Sweep, Telefon, Robot, OTT und Tape-Stop. An/aus lässt sich für einzelne Wörter automatisieren
+- **Ad-lib-Presets**: eigene Gruppe mit zwölf verschiedenen Sounds, z. B. Telefon-Ruf, Rage-Schrei, Chipmunk-Oktave, Dämon tief, Glitch-Stutter
+- **Tipps ohne KI**: Nach dem Analysieren zeigt VoxChain, was an deiner Stimme auffällt (*„Mulmig um 300 Hz“*), und behebt es per Klick
+- Die KI kennt die Effekte und nutzt sie für Ad-libs
+- Behoben: *Entferntes hören* blieb an, wenn man das Fenster schloss
+- Alte Projekte klingen wie vorher, die Effekte sind dort aus
 
 ## Neu in 1.6
 
@@ -81,6 +90,7 @@ Behoben:
 | **Sättigung** | Warm, Tape, Crunch, Fuzz oder Bitcrush, parallel mischbar |
 | **Tone & Air** | Bauch, Präsenz und Glanz · **Analog**: Obertöne wie ein analoger EQ · **Smooth** zähmt schrille Frequenzen |
 | **Double** | breite, leicht verstimmte Doppelung |
+| **Effekt** | zwei Plätze, zwölf Effekte: Chorus, Flanger, Phaser, Wobble, Auto-Pan, Tremolo, Stutter, Filter-Sweep, Telefon, Robot, OTT, Tape-Stop |
 | **Delay** | tempo-synchron, Ping-Pong, weicht dem Gesang aus · Reverse und Throw |
 | **Hall** | großer, weicher Raum mit Pre-Delay, duckt unter der Stimme weg · Throw |
 | **Limiter** | Sicherheitsnetz am Ende (True Peak) |
@@ -90,6 +100,7 @@ Dazu kommen:
 
 - **KI-Chains mit Claude** – mit deinem Claude-Abo (Copy & Paste) oder automatisch über die API
 - **Beat-Analyse** über den Sidechain: Tonart, Pegel, Frequenzbalance, „Stimme über Beat“
+- **Tipps ohne KI**: was an der Aufnahme auffällt, mit Klick zum Beheben
 - **Live-Spektrum** deiner Stimme gegen den Beat
 - **Eigene Presets** (auf Wunsch samt Slot-Plugins) und **A/B-Vergleich**
 - **Stimmprofil**: Die KI merkt sich Stimmlage und Klang deiner Stimme für alle Projekte
@@ -100,7 +111,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.6-Windows.zip](release/VoxChain-AI-1.6-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.7-Windows.zip](release/VoxChain-AI-1.7-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -116,7 +127,7 @@ Die ausführliche Anleitung liegt als `LIESMICH.txt` in der ZIP, die Kurzfassung
 
 ## Bedienung
 
-Alle zwölf Module stehen in Signal-Reihenfolge nebeneinander, jedes mit seinen drei wichtigsten Knöpfen. Ein Klick auf den **Modulnamen** öffnet alle Einstellungen, die **orange LED** unten schaltet das Modul an und aus.
+Alle dreizehn Module stehen in Signal-Reihenfolge nebeneinander, jedes mit seinen drei wichtigsten Knöpfen. Ein Klick auf den **Modulnamen** öffnet alle Einstellungen, die **orange LED** unten schaltet das Modul an und aus.
 
 ![Alle Einstellungen eines Moduls](docs/module.png)
 
@@ -165,7 +176,8 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 
 ![Preset-Menü](docs/presets.png)
 
-- **Werks-Presets** nach Sound: Neutral (Reset), Clean Pop Lead, Trap Hard-Tune Lead, Dreamy Melodic, Rage Distorted, Smooth R&B, Ad-Libs Wide, Pitched-Up Digicore, Lo-Fi Telefon, Rap Dry & Upfront
+- **Werks-Presets** nach Sound: Neutral (Reset), Clean Pop Lead, Trap Hard-Tune Lead, Dreamy Melodic, Rage Distorted, Smooth R&B, Pitched-Up Digicore, Lo-Fi Telefon, Rap Dry & Upfront
+- **Ad-libs**: Ad-Libs Wide, Telefon-Ruf, Rage-Schrei, Space-Flanger, Robot, Chipmunk-Oktave, Dämon tief, Flüstern, Links-Rechts, Glitch-Stutter, Trance-Gate, Unterwasser
 - **Lucy Bedroque · Fête de la Vanille**: der EP-Sound plus ein Preset pro Song
 - **che**: MARCELINE, BA$$, Tell U Sum
 - **Pz'**: Havana
@@ -187,7 +199,7 @@ flowchart TD
     PRE --> A["Gate → Tune → EQ → De-Esser"]
     A --> B["Auto-Level → Comp 1 · FET → Comp 2 · Opto → Sättigung → Tone & Air → Smooth"]
     B --> MID[[Slot Mid]]
-    MID --> C["Stack + Double → Delay + Hall"]
+    MID --> C["Stack + Double → Effekte → Delay + Hall"]
     C --> POST[[Slot Post]]
     POST --> LIM[Limiter] --> OUT([Mixer])
     BEAT([Beat über Sidechain]) -.-> AN["Analyse · Spektrum · Meter"]
@@ -212,8 +224,9 @@ Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an (mit Analog, Humanize, Flex) | ≈ 0,85 µs pro Sample · **4,1 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 0,99 µs pro Sample · 4,8 % |
+| Alle Module an (mit Analog, Humanize, Flex und zwei Effekten) | ≈ 1,3 µs pro Sample · **6,3 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 1,4 µs pro Sample · 6,6 % |
+| Ein Effekt | ≈ 0,03–0,12 µs pro Sample, je nach Art |
 | Teuerste Module | Hall ≈ 0,21 µs · Tune ≈ 0,11 µs (mit Pitch/Formant ≈ 0,30 µs) pro Sample |
 | Neu seit 1.4 | Stack mit 2 Stimmen ≈ 0,10 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · Smooth ≈ 0,06 µs · REC kostet so viel wie Tune |
 | Langsamster Block (99,9 %) | ≈ 90 µs (mit Analyse ≈ 175 µs) von 1333 µs Zeitbudget |

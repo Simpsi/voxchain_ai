@@ -1,7 +1,7 @@
 //! Host-visible parameters (automatable in FL Studio) and their mapping to [`Settings`].
 
 use crate::dsp::analyzer::AnalysisResult;
-use crate::model::{ranges::*, AnalogType, DelayMode, DelaySync, Key, SatType, Scale, Settings, Slope, R};
+use crate::model::{ranges::*, AnalogType, DelayMode, DelaySync, FxRate, FxType, Key, SatType, Scale, Settings, Slope, R};
 use nice_plug::prelude::*;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -354,6 +354,32 @@ pub struct VoxParams {
     #[id = "dbl_det"]
     pub dbl_detune: FloatParam,
 
+    #[id = "fx1_on"]
+    pub fx1_on: BoolParam,
+    #[id = "fx1_type"]
+    pub fx1_type: EnumParam<FxType>,
+    #[id = "fx1_rate"]
+    pub fx1_rate: EnumParam<FxRate>,
+    #[id = "fx1_amt"]
+    pub fx1_amount: FloatParam,
+    #[id = "fx1_col"]
+    pub fx1_color: FloatParam,
+    #[id = "fx1_mix"]
+    pub fx1_mix: FloatParam,
+
+    #[id = "fx2_on"]
+    pub fx2_on: BoolParam,
+    #[id = "fx2_type"]
+    pub fx2_type: EnumParam<FxType>,
+    #[id = "fx2_rate"]
+    pub fx2_rate: EnumParam<FxRate>,
+    #[id = "fx2_amt"]
+    pub fx2_amount: FloatParam,
+    #[id = "fx2_col"]
+    pub fx2_color: FloatParam,
+    #[id = "fx2_mix"]
+    pub fx2_mix: FloatParam,
+
     #[id = "dly_on"]
     pub dly_on: BoolParam,
     #[id = "dly_sync"]
@@ -531,6 +557,19 @@ impl Default for VoxParams {
             )
             .with_unit(" ct")
             .with_value_to_string(fmt(1)),
+
+            fx1_on: BoolParam::new("FX 1 On", d.fx1.enabled),
+            fx1_type: EnumParam::new("FX 1 Type", d.fx1.kind),
+            fx1_rate: EnumParam::new("FX 1 Rate", d.fx1.rate),
+            fx1_amount: p_pct("FX 1 Amount", FX_AMOUNT, d.fx1.amount_pct),
+            fx1_color: p_pct("FX 1 Color", FX_COLOR, d.fx1.color_pct),
+            fx1_mix: p_pct("FX 1 Mix", FX_MIX, d.fx1.mix_pct),
+            fx2_on: BoolParam::new("FX 2 On", d.fx2.enabled),
+            fx2_type: EnumParam::new("FX 2 Type", d.fx2.kind),
+            fx2_rate: EnumParam::new("FX 2 Rate", d.fx2.rate),
+            fx2_amount: p_pct("FX 2 Amount", FX_AMOUNT, d.fx2.amount_pct),
+            fx2_color: p_pct("FX 2 Color", FX_COLOR, d.fx2.color_pct),
+            fx2_mix: p_pct("FX 2 Mix", FX_MIX, d.fx2.mix_pct),
 
             dly_on: BoolParam::new("Delay On", d.delay.enabled),
             dly_sync: EnumParam::new("Delay Sync", d.delay.sync),
@@ -715,6 +754,18 @@ param_map! {
     dbl_width => doubler.width_pct;
     dbl_delay => doubler.delay_ms;
     dbl_detune => doubler.detune_cents;
+    fx1_on => fx1.enabled;
+    fx1_type => fx1.kind;
+    fx1_rate => fx1.rate;
+    fx1_amount => fx1.amount_pct;
+    fx1_color => fx1.color_pct;
+    fx1_mix => fx1.mix_pct;
+    fx2_on => fx2.enabled;
+    fx2_type => fx2.kind;
+    fx2_rate => fx2.rate;
+    fx2_amount => fx2.amount_pct;
+    fx2_color => fx2.color_pct;
+    fx2_mix => fx2.mix_pct;
     dly_on => delay.enabled;
     dly_sync => delay.sync;
     dly_time => delay.time_ms;
@@ -770,7 +821,7 @@ mod tests {
 
     #[test]
     fn new_parameters_round_trip() {
-        use crate::model::{AnalogType, DelayMode, LevelS, SatType, SmoothS, StackS};
+        use crate::model::{AnalogType, DelayMode, FxRate, FxS, FxType, LevelS, SatType, SmoothS, StackS};
         // every parameter added since 1.4 reaches its field and keeps its value through the
         // normalized value the host stores
         let p = VoxParams::default();
@@ -799,6 +850,8 @@ mod tests {
             lpf_hz: 9000.0,
             spread_ms: 22.0,
         };
+        s.fx1 = FxS { enabled: true, kind: FxType::Stutter, rate: FxRate::Sixteenth, amount_pct: 25.0, color_pct: 10.0, mix_pct: 90.0 };
+        s.fx2 = FxS { enabled: true, kind: FxType::TapeStop, rate: FxRate::ThirtySecond, amount_pct: 100.0, color_pct: 0.0, mix_pct: 35.0 };
         s.delay.mode = DelayMode::Reverse;
         s.delay.throw_pct = 70.0;
         s.delay.throw_beats = 2.5;
@@ -808,12 +861,14 @@ mod tests {
             vec![
                 "gate_breath", "tune_rec", "tune_ref", "eq_analog_type", "ds_relative", "sm_on", "sm_amount", "sm_sens", "lvl_on", "lvl_target", "lvl_range", "lvl_fast", "lvl_beat", "sat_mode",
                 "sat_bits", "sat_rate", "sat_tone", "tone_analog_type", "stk_on", "stk1_semi", "stk1_level", "stk1_pan", "stk2_semi", "stk2_level",
-                "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
+                "stk2_pan", "stk_in_key", "stk_hpf", "stk_lpf", "stk_spread",
+                "fx1_on", "fx1_type", "fx1_rate", "fx1_amount", "fx1_color", "fx1_mix", "fx2_on", "fx2_type", "fx2_rate", "fx2_amount", "fx2_color", "fx2_mix", "dly_mode", "dly_throw", "dly_throw_beats", "rev_throw",
             ]
         );
         p.load_like_host(&s);
         assert!(p.changed_by(&s).is_empty(), "not restored: {:?}", p.changed_by(&s));
         let back = p.settings();
+        assert_eq!((back.fx1, back.fx2), (s.fx1, s.fx2));
         let close = |a: f32, b: f32| (a - b).abs() <= 1e-3 * b.abs().max(1.0);
         let (k, b) = (&s.stack, &back.stack);
         for (a, b) in [
