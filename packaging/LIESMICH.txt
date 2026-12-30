@@ -1,11 +1,14 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.8
+Version 1.8.1
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Effekte, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.8.1
+- Neues Artist-Preset: Nine Vicious – My Speakers
 
 NEU IN 1.8
 - Mikro-Profil: gleicht dein Mikro und deinen Raum vor der Chain aus. So
@@ -250,6 +253,7 @@ Meine Plugins (für die KI):
 - Lucy Bedroque · Fête de la Vanille: EP-Sound plus ein Preset pro Song.
 - che: MARCELINE, BA$$, Tell U Sum.
 - Pz': Havana.
+- Nine Vicious: My Speakers.
 Die Artist-Presets sind eigene Annäherungen, gebaut aus Beschreibungen
 der Songs, keine Original-Einstellungen. Jede Stimme und jeder Beat ist
 anders: danach mit der KI oder an den Knöpfen anpassen. i zeigt, was

@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.8-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.8.1-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.8-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.8.1-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,10 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.8.1
+
+- **Neues Artist-Preset**: Nine Vicious – *My Speakers*, an der Stimme aus dem Song gemessen (harter Tune, heller Mono-Sound, dunkles 1/2-Echo)
 
 ## Neu in 1.8
 
@@ -111,14 +115,14 @@ Dazu kommen:
 - **Live-Spektrum** deiner Stimme gegen den Beat
 - **Eigene Presets** (auf Wunsch samt Slot-Plugins) und **A/B-Vergleich**
 - **Stimmprofil**: Die KI merkt sich Stimmlage und Klang deiner Stimme für alle Projekte
-- **Artist-Presets** zu Lucy Bedroque (*Fête de la Vanille*), che und Pz'
+- **Artist-Presets** zu Lucy Bedroque (*Fête de la Vanille*), che, Pz' und Nine Vicious
 - Oberfläche im „Clear Grape“-Look: durchsichtiges Traubenlila, grüne Displays, Gummiknöpfe – alle Module gleich groß, skalierbar von 70 bis 150 %
 
 ## Installation
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.8-Windows.zip](release/VoxChain-AI-1.8-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.8.1-Windows.zip](release/VoxChain-AI-1.8.1-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.
@@ -188,6 +192,7 @@ Das **Spektrum** unten in der Mitte läuft immer mit: die Linie ist deine Stimme
 - **Lucy Bedroque · Fête de la Vanille**: der EP-Sound plus ein Preset pro Song
 - **che**: MARCELINE, BA$$, Tell U Sum
 - **Pz'**: Havana
+- **Nine Vicious**: My Speakers
 - **Meine Presets**: *+ Aktuelle speichern…* legt die aktuelle Chain ab, auf Wunsch mit den Plugins in den Slots (🔌). Die Dateien liegen in `%APPDATA%\VoxChain\Presets` und lassen sich weitergeben.
 
 > Die Artist-Presets sind eigene Annäherungen, gebaut aus Beschreibungen der Songs – keine Original-Einstellungen und keine Verbindung zu den Künstlern.

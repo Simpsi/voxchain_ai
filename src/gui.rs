@@ -1621,7 +1621,7 @@ impl VoxGui {
                             .map(|p| text_width(painter, &p.label, &button_font) + 18.0)
                             .fold(text_width(painter, g.title, &bold(12.0)) + 4.0, f32::max);
                         ui.vertical(|ui| {
-                            ui.set_width(widest.clamp(96.0, 230.0));
+                            ui.set_width(widest.clamp(60.0, 230.0));
                             menu_header(ui, g.title);
                             for (pi, p) in g.presets.iter().enumerate() {
                                 let r = ui.add(egui::Button::selectable(p.spec.name == name, p.label.as_str()).min_size(vec2(ui.available_width(), 0.0)));

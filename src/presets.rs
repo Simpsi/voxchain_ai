@@ -26,6 +26,7 @@ pub fn groups() -> Vec<Group> {
         Group { title: "Lucy Bedroque · Fête de la Vanille", presets: vanille() },
         Group { title: "che", presets: che() },
         Group { title: "Pz'", presets: pz() },
+        Group { title: "Nine Vicious", presets: nine_vicious() },
     ]
 }
 
@@ -641,6 +642,48 @@ fn pz() -> Vec<Preset> {
 }
 
 // =============================================================================================
+// Nine Vicious (measured)
+//
+// "My Speakers": the vocal was separated from the record and measured (18-100 s). 135 BPM,
+// D# minor, notes within 1 cent of the grid (hard tune), nearly mono (sides 20 dB down), one
+// clear echo at 889 ms = 1/2 note (-17.5 dB, dark above 4.5 kHz, about 28 % feedback, centred),
+// hardly any reverb, thin below 200 Hz and 6-8 dB more top than an average voice. The chain was
+// set by rendering an evened-out vocal through it until tone, echo and width matched.
+// =============================================================================================
+
+fn nine_vicious() -> Vec<Preset> {
+    const ARTIST: &str = "Nine Vicious";
+    let mut s = base();
+    s.gate = GateS { enabled: true, threshold_db: -46.0, range_db: 16.0, attack_ms: 0.5, hold_ms: 40.0, release_ms: 120.0, ..Default::default() };
+    s.tune = TuneS { enabled: true, key: Key::Ds, scale: Scale::Minor, retune_ms: 0.0, strength_pct: 100.0, ..Default::default() };
+    s.eq.hpf_hz = 150.0;
+    s.eq.mud_hz = 300.0;
+    s.eq.mud_db = -3.0;
+    s.eq.mud_q = 1.0;
+    s.eq.mid_hz = 1500.0;
+    s.eq.mid_db = 3.0;
+    s.eq.mid_q = 0.8;
+    s.eq.analog_pct = 25.0;
+    s.deesser = DeEssS { enabled: true, freq_hz: 7000.0, threshold_db: -30.0, range_db: 5.0, relative: true };
+    s.comp1 = comp(-22.0, 4.5, 3.0, 60.0, 5.0, 100.0);
+    s.comp2 = comp(-22.0, 2.5, 10.0, 200.0, 2.0, 100.0);
+    s.saturation = SatS { enabled: true, mode: SatType::Warm, drive_db: 7.0, mix_pct: 50.0, ..Default::default() };
+    s.tone = ToneS { enabled: true, low_hz: 170.0, low_db: -5.0, presence_hz: 3800.0, presence_db: 4.0, presence_q: 0.7, air_hz: 10000.0, air_db: 9.0, analog_pct: 35.0, analog_type: AnalogType::Tube };
+    s.smooth = smooth(30.0);
+    s.doubler = DoubleS { enabled: true, amount_pct: 10.0, width_pct: 60.0, delay_ms: 14.0, detune_cents: 6.0 };
+    s.delay = DelayS { enabled: true, sync: DelaySync::Half, time_ms: 889.0, feedback_pct: 28.0, mix_pct: 16.0, pingpong: false, hpf_hz: 200.0, lpf_hz: 5000.0, duck_pct: 0.0, ..Default::default() };
+    s.reverb = ReverbS { enabled: true, size_pct: 30.0, decay_s: 0.8, predelay_ms: 10.0, damping_hz: 7000.0, hpf_hz: 400.0, mix_pct: 4.0, width_pct: 60.0, duck_pct: 20.0, ..Default::default() };
+    s.limiter = LimS { enabled: true, drive_db: 1.5, ceiling_db: -1.0, release_ms: 40.0 };
+    s.output_gain_db = -2.0;
+    vec![styled(
+        "My Speakers",
+        ARTIST,
+        "Direkt an der Stimme aus „My Speakers“ gemessen (135 BPM, D#-Moll). Der Tune sitzt hart auf dem Ton (0 ms). Die Stimme ist fast mono, unten dünn und oben sehr hell: Low Cut bei 150 Hz, viel Mitten, Presence und Air. Das Markenzeichen ist ein einzelnes dunkles Echo in der Mitte, genau eine halbe Note später (889 ms), das auch beim Rappen weiterläuft; Hall ist kaum da. Kompression und Sättigung sind nach Gefühl gesetzt, die lassen sich am fertigen Song nicht messen. Auf einem anderen Beat: analysieren und auf „Tonart“ klicken. Zu scharf? Air auf 6 dB runter. Echo zu voll? Delay-Mix auf 10 %.",
+        s,
+    )]
+}
+
+// =============================================================================================
 // Ad-libs: thinner and wider than a lead, each with its own effect, so they stand apart from it
 // =============================================================================================
 
@@ -886,7 +929,7 @@ mod tests {
                 assert!(p.spec.explanation.chars().count() < 700, "{} explanation too long", p.spec.name);
             }
         }
-        assert_eq!(names.len(), 9 + 12 + 7 + 3 + 1);
+        assert_eq!(names.len(), 9 + 12 + 7 + 3 + 1 + 1);
     }
 
     #[test]
@@ -918,7 +961,7 @@ mod tests {
                 "Dreamy Melodic" | "Mimosa" | "MARCELINE" | "Havana" => &["throw", "smooth"],
                 "Fête de la Vanille" | "I Am, She Is, We Are" => &["stack", "smooth"],
                 "How to Pretend" | "Knot Me" | "Pretty Peach" | "Tell U Sum" => &["stack", "throw", "smooth"],
-                "Hot Boy" => &["smooth"],
+                "Hot Boy" | "My Speakers" => &["smooth"],
                 "Rage-Schrei" => &["fuzz/bitcrush", "smooth", "fx"],
                 "Space-Flanger" => &["throw", "fx"],
                 "Chipmunk-Oktave" | "Flüstern" => &["smooth", "fx"],
