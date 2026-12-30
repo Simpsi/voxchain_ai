@@ -26,7 +26,7 @@ pub const BAND_NAMES: [&str; 6] = [
     "5-10 kHz (sibilance)",
     "10-16 kHz (air)",
 ];
-const BAND_CENTERS: [(f32, f32); 6] = [
+pub(crate) const BAND_CENTERS: [(f32, f32); 6] = [
     (110.0, 0.8),
     (316.0, 1.1),
     (1000.0, 0.7),
@@ -113,6 +113,9 @@ pub struct AnalysisResult {
     /// often sit 20-40 cents off the grid that a hard tune snaps to
     #[serde(default)]
     pub beat_tuning_cents: f32,
+    /// mic profile the vocal ran through while analysing
+    #[serde(default)]
+    pub mic: crate::mic::MicCurve,
 }
 
 /// A key estimate: root (0 = C), mode, the 7-note set for Tune and a 0..1 confidence.

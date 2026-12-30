@@ -1,6 +1,7 @@
 //! Host-visible parameters (automatable in FL Studio) and their mapping to [`Settings`].
 
 use crate::dsp::analyzer::AnalysisResult;
+use crate::mic::{MicCurve, LIMITS, NO_GATE};
 use crate::model::{ranges::*, AnalogType, DelayMode, DelaySync, FxRate, FxType, Key, SatType, Scale, Settings, Slope, R};
 use nice_plug::prelude::*;
 use parking_lot::RwLock;
@@ -438,10 +439,80 @@ pub struct VoxParams {
     pub lim_ceiling: FloatParam,
     #[id = "lim_rel"]
     pub lim_release: FloatParam,
+
+    // the mic profile: belongs to the mic, not to the sound, so it is not in `Settings`
+    #[id = "mic_on"]
+    pub mic_on: BoolParam,
+    #[id = "mic_gain"]
+    pub mic_gain: FloatParam,
+    #[id = "mic_hpf"]
+    pub mic_hpf: FloatParam,
+    #[id = "mic_eq1"]
+    pub mic_eq1: FloatParam,
+    #[id = "mic_eq2"]
+    pub mic_eq2: FloatParam,
+    #[id = "mic_eq3"]
+    pub mic_eq3: FloatParam,
+    #[id = "mic_eq4"]
+    pub mic_eq4: FloatParam,
+    #[id = "mic_eq5"]
+    pub mic_eq5: FloatParam,
+    #[id = "mic_eq6"]
+    pub mic_eq6: FloatParam,
+    #[id = "mic_gate"]
+    pub mic_gate: FloatParam,
+}
+
+/// A value of the mic profile: saved with the project, but no knob for automation.
+fn p_mic(name: &str, v: f32, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, v, FloatRange::Linear { min, max }).with_step_size(0.1).with_value_to_string(fmt(1)).non_automatable()
+}
+
+impl VoxParams {
+    /// Parameters of a new instance that starts with a saved mic profile.
+    pub fn with_mic(m: &MicCurve) -> Self {
+        let m = m.sanitized();
+        let eq = |i: usize| p_mic(&format!("Mic EQ {}", i + 1), m.eq_db[i], LIMITS[i].0, LIMITS[i].1);
+        Self {
+            mic_on: BoolParam::new("Mic Profile On", m.on),
+            mic_gain: p_mic("Mic Gain", m.gain_db, -24.0, 24.0),
+            mic_hpf: p_mic("Mic Low Cut", m.hpf_hz, 20.0, 120.0),
+            mic_eq1: eq(0),
+            mic_eq2: eq(1),
+            mic_eq3: eq(2),
+            mic_eq4: eq(3),
+            mic_eq5: eq(4),
+            mic_eq6: eq(5),
+            mic_gate: p_mic("Mic Gate", m.gate_db, NO_GATE, -20.0),
+            ..Self::base()
+        }
+    }
+
+    pub fn mic_eq(&self) -> [&FloatParam; 6] {
+        [&self.mic_eq1, &self.mic_eq2, &self.mic_eq3, &self.mic_eq4, &self.mic_eq5, &self.mic_eq6]
+    }
+
+    /// The mic profile of this instance.
+    pub fn mic(&self) -> MicCurve {
+        MicCurve {
+            on: self.mic_on.value(),
+            gain_db: self.mic_gain.value(),
+            hpf_hz: self.mic_hpf.value(),
+            eq_db: self.mic_eq().map(|p| p.value()),
+            gate_db: self.mic_gate.value(),
+        }
+    }
 }
 
 impl Default for VoxParams {
     fn default() -> Self {
+        Self::base()
+    }
+}
+
+impl VoxParams {
+    fn base() -> Self {
+        let m = MicCurve::default();
         let d = Settings::default();
         Self {
             slots: crate::host::SlotsPersist::default(),
@@ -600,6 +671,17 @@ impl Default for VoxParams {
             lim_drive: p_db("Limiter Drive", LIM_DRIVE),
             lim_ceiling: p_db("Limiter Ceiling", LIM_CEIL),
             lim_release: p_ms("Limiter Release", LIM_REL),
+
+            mic_on: BoolParam::new("Mic Profile On", m.on),
+            mic_gain: p_mic("Mic Gain", m.gain_db, -24.0, 24.0),
+            mic_hpf: p_mic("Mic Low Cut", m.hpf_hz, 20.0, 120.0),
+            mic_eq1: p_mic("Mic EQ 1", 0.0, LIMITS[0].0, LIMITS[0].1),
+            mic_eq2: p_mic("Mic EQ 2", 0.0, LIMITS[1].0, LIMITS[1].1),
+            mic_eq3: p_mic("Mic EQ 3", 0.0, LIMITS[2].0, LIMITS[2].1),
+            mic_eq4: p_mic("Mic EQ 4", 0.0, LIMITS[3].0, LIMITS[3].1),
+            mic_eq5: p_mic("Mic EQ 5", 0.0, LIMITS[4].0, LIMITS[4].1),
+            mic_eq6: p_mic("Mic EQ 6", 0.0, LIMITS[5].0, LIMITS[5].1),
+            mic_gate: p_mic("Mic Gate", m.gate_db, NO_GATE, -20.0),
         }
     }
 }
@@ -797,6 +879,17 @@ param_map! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_profile_starts_a_new_instance_but_stays_out_of_the_settings() {
+        let m = MicCurve { on: true, gain_db: 6.5, hpf_hz: 82.0, eq_db: [-2.0, -4.5, 0.0, 1.5, 0.0, 3.0], gate_db: -48.0 };
+        let p = VoxParams::with_mic(&m);
+        let got = p.mic();
+        assert!(got.on && (got.gain_db - 6.5).abs() < 0.06 && (got.hpf_hz - 82.0).abs() < 0.06 && (got.gate_db + 48.0).abs() < 0.06);
+        assert!(got.eq_db.iter().zip(m.eq_db).all(|(a, b)| (a - b).abs() < 0.06), "{got:?}");
+        assert_eq!(p.settings(), VoxParams::default().settings());
+        assert_eq!(VoxParams::default().mic(), MicCurve::default());
+    }
 
     #[test]
     fn defaults_match_settings_default() {

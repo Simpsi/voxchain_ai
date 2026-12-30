@@ -3,6 +3,7 @@
 
 use crate::dsp::analyzer::{note_name, AnalysisResult, BAND_NAMES};
 use crate::dsp::mix::FIT_BANDS;
+use crate::mic::MicCurve;
 use crate::model::{ranges, AnalogType, ChainSpec, DelayMode, DelaySync, ExternalStep, FxRate, FxType, Key, Replaces, SatType, Scale, Settings, Slope, Slot, MAX_EXTERNAL};
 use crate::plugins;
 use parking_lot::Mutex;
@@ -67,6 +68,8 @@ pub struct Config {
     pub ui_zoom: f32,
     /// stored analysis of the user's voice, used when a request has no current vocal analysis
     pub voice_profile: Option<VoiceProfile>,
+    /// correction for the user's mic and room, new instances start with it
+    pub mic_profile: Option<MicProfile>,
     /// the key came from the `ANTHROPIC_API_KEY` environment variable: used, never saved
     #[serde(skip)]
     env_key: Option<String>,
@@ -85,6 +88,45 @@ pub struct VoiceProfile {
     pub analysis: AnalysisResult,
 }
 
+/// The saved "Mikro-Profil".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MicProfile {
+    /// unix time (s)
+    pub saved_at: u64,
+    pub curve: MicCurve,
+}
+
+impl MicProfile {
+    pub fn new(curve: MicCurve) -> Self {
+        Self { saved_at: unix_now(), curve }
+    }
+
+    pub fn date(&self) -> String {
+        date_text(self.saved_at)
+    }
+}
+
+/// "27.11.2026"
+fn date_text(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    // civil-from-days (H. Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{d:02}.{m:02}.{y}")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 impl VoiceProfile {
     pub fn from_analysis(a: &AnalysisResult) -> Option<VoiceProfile> {
         if !a.vocal_present {
@@ -94,27 +136,12 @@ impl VoiceProfile {
         // only the voice matters here; beat and mix data belong to one song
         analysis.beat = None;
         analysis.fit = None;
-        let saved_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        Some(VoiceProfile { saved_at, analysis })
+        Some(VoiceProfile { saved_at: unix_now(), analysis })
     }
 
     /// "27.11.2026"
     pub fn date(&self) -> String {
-        let days = (self.saved_at / 86_400) as i64;
-        // civil-from-days (H. Hinnant)
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-        format!("{d:02}.{m:02}.{y}")
+        date_text(self.saved_at)
     }
 
     /// "A2–E4" if a range was measured.
@@ -142,6 +169,7 @@ impl Default for Config {
             use_my_plugins: true,
             ui_zoom: 1.0,
             voice_profile: None,
+            mic_profile: None,
             env_key: None,
             load_warning: None,
         }
@@ -221,6 +249,20 @@ impl Config {
             let _ = c.save_to(p);
         }
         c
+    }
+
+    /// Only the mic profile, for a new instance (off and flat without one).
+    pub fn load_mic() -> MicCurve {
+        Self::path().map(|p| Self::load_mic_from(&p)).unwrap_or_default()
+    }
+
+    fn load_mic_from(p: &Path) -> MicCurve {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(strip_bom(&s)).ok())
+            .and_then(|v| serde_json::from_value::<MicProfile>(v.get("mic_profile")?.clone()).ok())
+            .map(|m| MicCurve { on: true, ..m.curve.sanitized() })
+            .unwrap_or_default()
     }
 
     /// Only the UI size, for creating the editor state.
@@ -2424,6 +2466,22 @@ mod tests {
         assert!(app.contains("Mein Stimmprofil") && app.contains("D3 to E4"));
         req.voice_profile = None;
         assert!(!build_user_message(&req).contains("<voice_profile>"));
+    }
+
+    #[test]
+    fn mic_profile_survives_the_file_and_starts_switched_on() {
+        let p = std::env::temp_dir().join(format!("voxchain-mic-{}.json", std::process::id()));
+        let curve = MicCurve { on: false, gain_db: 7.0, eq_db: [0.0, -3.0, 0.0, 0.0, 0.0, 2.0], ..Default::default() };
+        let c = Config { mic_profile: Some(MicProfile::new(curve)), ..Default::default() };
+        c.save_to(&p).unwrap();
+        assert_eq!(Config::load_from(&p).mic_profile, c.mic_profile);
+        assert_eq!(Config::load_mic_from(&p), MicCurve { on: true, ..curve });
+        for text in ["{}", "kaputt", r#"{"mic_profile":null}"#, r#"{"mic_profile":7}"#] {
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(Config::load_mic_from(&p), MicCurve::default(), "{text}");
+        }
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(Config::load_mic_from(&p), MicCurve::default());
     }
 
     #[test]

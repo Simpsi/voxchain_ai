@@ -22,6 +22,7 @@ use analyzer::{AnalysisSummary, Analyzer};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
 use fx::{FxParams, FxUnit, SongPos};
+use crate::mic::{MicCurve, MicStage};
 use mix::MixAnalyzer;
 use pitch::{nearest_note, scale_mask};
 use tune::Tuner;
@@ -133,6 +134,7 @@ pub struct VoxDsp {
     dbl_idle: bool,
     dly_idle: bool,
     rev_idle: bool,
+    mic: MicStage,
     in_gain: Smooth,
     out_gain: Smooth,
     gate: Gate,
@@ -208,6 +210,7 @@ impl VoxDsp {
             dbl_idle: false,
             dly_idle: false,
             rev_idle: false,
+            mic: MicStage::new(sr),
             in_gain,
             out_gain,
             gate: Gate::new(sr),
@@ -268,6 +271,7 @@ impl VoxDsp {
     }
 
     pub fn reset(&mut self) {
+        self.mic.reset();
         self.gate.reset();
         self.tuner.reset();
         self.eq.reset();
@@ -440,6 +444,11 @@ impl VoxDsp {
         });
     }
 
+    /// The mic profile in front of everything else (level, EQ, soft gate).
+    pub fn set_mic(&mut self, m: &MicCurve) {
+        self.mic.set(m);
+    }
+
     /// The "Throw" switch: what is sung while it is on echoes. Takes effect with the next `set`.
     pub fn set_throw_now(&mut self, on: bool) {
         self.throw_now = on;
@@ -500,6 +509,7 @@ impl VoxDsp {
     /// host (re)activates the plugin): `latency()` is then final right away, so the host is told
     /// one latency instead of the old one first and the new one a few milliseconds later.
     pub fn settle(&mut self) {
+        self.mic.settle();
         if self.tune_active != self.tune_want {
             self.tune_active = self.tune_want;
             self.tuner.reset();
@@ -568,7 +578,7 @@ impl VoxDsp {
         let x = 0.5 * (l + r);
         let x = if x.is_finite() { x } else { 0.0 };
         let beat = clean_beat(beat);
-        let vin = x * self.in_gain.next();
+        let vin = self.mic.process(x) * self.in_gain.next();
         self.meters.in_peak = self.meters.in_peak.max(vin.abs());
         let beat_mono = 0.5 * (beat.0 + beat.1);
         self.meters.beat_peak = self.meters.beat_peak.max(beat_mono.abs());

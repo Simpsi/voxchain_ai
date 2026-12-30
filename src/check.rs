@@ -3,6 +3,7 @@
 //! chain takes care of it.
 
 use crate::dsp::analyzer::AnalysisResult;
+use crate::mic::{as_if, MicCurve};
 use crate::model::{ranges, Key, Scale, Settings};
 
 /// One finding, most important first.
@@ -18,7 +19,7 @@ pub struct Tip {
 /// Band levels of an average voice (`bands_db` layout), worked out from the long-term average
 /// speech spectrum of Byrne et al. 1994. Mics and voices differ by several dB, so only clear
 /// deviations count.
-const VOICE: [f32; 6] = [-5.9, -3.2, -4.6, -13.7, -19.0, -22.3];
+pub(crate) const VOICE: [f32; 6] = [-5.9, -3.2, -4.6, -13.7, -19.0, -22.3];
 
 /// Most tips shown at once.
 const MAX_TIPS: usize = 5;
@@ -48,7 +49,10 @@ pub fn balance(bands_db: &[f32]) -> Option<[f32; 6]> {
 }
 
 /// The tips for an analysis and the current settings (empty: nothing stands out).
-pub fn tips(a: &AnalysisResult, now: &Settings) -> Vec<Tip> {
+pub fn tips(a: &AnalysisResult, now: &Settings, mic: &MicCurve) -> Vec<Tip> {
+    // the raw recording: not known once the profile changed its level
+    let clipped = !a.mic.on && a.peak_db - a.input_gain_db > -0.2;
+    let a = &as_if(a, mic);
     let mut out = Vec::new();
     if !a.vocal_present {
         return out;
@@ -71,7 +75,6 @@ pub fn tips(a: &AnalysisResult, now: &Settings) -> Vec<Tip> {
     let moved = now.input_gain_db - a.input_gain_db;
     let rms = a.active_rms_db + moved;
     let off = -18.0 - rms;
-    let clipped = a.peak_db - a.input_gain_db > -0.2;
 
     if off.abs() > 4.0 {
         let gain = ranges::IN_GAIN.clamp((now.input_gain_db + off).round());
@@ -245,6 +248,10 @@ pub fn tips(a: &AnalysisResult, now: &Settings) -> Vec<Tip> {
 mod tests {
     use super::*;
 
+    fn tips_(a: &AnalysisResult, s: &Settings) -> Vec<Tip> {
+        tips(a, s, &MicCurve::default())
+    }
+
     fn voice() -> AnalysisResult {
         AnalysisResult {
             active_seconds: 20.0,
@@ -260,16 +267,16 @@ mod tests {
     }
 
     fn titles(a: &AnalysisResult, s: &Settings) -> Vec<String> {
-        tips(a, s).into_iter().map(|t| t.title).collect()
+        tips_(a, s).into_iter().map(|t| t.title).collect()
     }
 
     #[test]
     fn a_normal_voice_gets_no_tips() {
-        assert!(tips(&voice(), &Settings::default()).is_empty());
+        assert!(tips_(&voice(), &Settings::default()).is_empty());
         // nor does no voice at all, or a result without usable bands
-        assert!(tips(&AnalysisResult::default(), &Settings::default()).is_empty());
+        assert!(tips_(&AnalysisResult::default(), &Settings::default()).is_empty());
         for bands in [vec![], vec![f32::NAN; 6], vec![0.0; 3]] {
-            assert!(tips(&AnalysisResult { bands_db: bands, ..voice() }, &Settings::default()).is_empty());
+            assert!(tips_(&AnalysisResult { bands_db: bands, ..voice() }, &Settings::default()).is_empty());
         }
     }
 
@@ -296,11 +303,11 @@ mod tests {
             (AnalysisResult { peak_db: -1.0, active_rms_db: -20.0, ..voice() }, "Einzelne Worte springen raus"),
         ];
         for (a, want) in cases {
-            let t = tips(&a, &d);
+            let t = tips_(&a, &d);
             assert_eq!(t.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec![want]);
             let (_, fixed) = t[0].fix.clone().unwrap();
             assert_ne!(fixed, d, "{want}: the fix changes something");
-            assert!(tips(&a, &fixed).is_empty(), "{want} stays after the fix: {:?}", titles(&a, &fixed));
+            assert!(tips_(&a, &fixed).is_empty(), "{want} stays after the fix: {:?}", titles(&a, &fixed));
         }
     }
 
@@ -310,7 +317,7 @@ mod tests {
         b[0] += 9.0;
         let hz = |note: f32| {
             let a = AnalysisResult { bands_db: b.clone(), note_low: Some(note), ..voice() };
-            tips(&a, &Settings::default())[0].fix.as_ref().unwrap().1.eq.hpf_hz
+            tips_(&a, &Settings::default())[0].fix.as_ref().unwrap().1.eq.hpf_hz
         };
         assert_eq!((hz(41.0), hz(57.0)), (90.0, 140.0));
         assert!((93.0..=94.0).contains(&hz(45.0)));
@@ -319,7 +326,7 @@ mod tests {
     #[test]
     fn recording_and_routing_problems_come_first() {
         let a = AnalysisResult { peak_db: 0.0, active_rms_db: -10.0, ..voice() };
-        let t = tips(&a, &Settings::default());
+        let t = tips_(&a, &Settings::default());
         assert!(t[0].title == "Aufnahme übersteuert" && t[0].fix.is_none() && t.len() == 2);
         // a high peak that only comes from VoxChain's own input gain is no clipped recording
         let a = AnalysisResult { peak_db: 2.0, input_gain_db: 8.0, active_rms_db: -14.5, ..voice() };
@@ -335,11 +342,11 @@ mod tests {
         let beat = BeatResult { key_root: Some(9), key_minor: Some(true), key_confidence: 0.8, ..Default::default() };
         let a = AnalysisResult { beat: Some(beat), beat_scale: Some(Scale::Minor), beat_tuning_cents: -12.4, ..voice() };
         let mut s = Settings::default();
-        assert!(tips(&a, &s).is_empty(), "Tune is off");
+        assert!(tips_(&a, &s).is_empty(), "Tune is off");
         s.tune.enabled = true;
         s.tune.pitch_semi = 3.0;
-        let f = tips(&a, &s)[0].fix.clone().unwrap().1;
+        let f = tips_(&a, &s)[0].fix.clone().unwrap().1;
         assert_eq!((f.tune.key, f.tune.scale, f.tune.reference_cents), (Key::Fs, Scale::Minor, -12.0));
-        assert!(tips(&a, &f).is_empty());
+        assert!(tips_(&a, &f).is_empty());
     }
 }

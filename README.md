@@ -6,7 +6,7 @@
 
 Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich ein.
 
-![Version](https://img.shields.io/badge/Version-1.7-FF8A3D?style=for-the-badge&labelColor=2E1D66)
+![Version](https://img.shields.io/badge/Version-1.8-FF8A3D?style=for-the-badge&labelColor=2E1D66)
 ![VST3](https://img.shields.io/badge/VST3-Effekt-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-BCCAA2?style=for-the-badge&labelColor=2E1D66)
 ![FL Studio](https://img.shields.io/badge/FL%20Studio-21-BCCAA2?style=for-the-badge&labelColor=2E1D66)
@@ -14,7 +14,7 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 
 ![VoxChain AI](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.7-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
+**[⬇ Download für Windows](release/VoxChain-AI-1.8-Windows.zip)** · [Installation](#installation) · [Schnellstart](#schnellstart) · [Selbst bauen](#selbst-bauen)
 
 </div>
 
@@ -25,6 +25,12 @@ Eine komplette Vocal-Chain in einem Plugin – und Claude stellt sie für dich e
 VoxChain AI ersetzt die typische Vocal-Kette aus zehn einzelnen Plugins durch **ein** Rack: Gate, Autotune, EQ, De-Esser, zwei Kompressoren, Sättigung, Tone & Air, Double, Delay, Hall und Limiter, fertig verkabelt in der richtigen Reihenfolge.
 
 Du beschreibst, wie es klingen soll – *„bau mir eine Lucy-Bedroque-Chain“*, *„mehr Hall“*, *„weniger Zischen“* – und Claude stellt alle Module passend ein. Hört VoxChain deinen Beat über den Sidechain mit, stimmt die KI Pegel, Präsenz und Tonart direkt auf den Song ab.
+
+## Neu in 1.8
+
+- **Mikro-Profil**: einmal einmessen, dann gleicht VoxChain dein Mikro und deinen Raum vor der Chain aus (Lautstärke, EQ, sanftes Gate). Presets, A/B und die KI ändern daran nichts, und jedes neue VoxChain startet damit
+- Tipps und KI rechnen das Profil mit ein
+- Alte Projekte klingen wie vorher, das Profil ist dort aus
 
 ## Neu in 1.7
 
@@ -100,6 +106,7 @@ Dazu kommen:
 
 - **KI-Chains mit Claude** – mit deinem Claude-Abo (Copy & Paste) oder automatisch über die API
 - **Beat-Analyse** über den Sidechain: Tonart, Pegel, Frequenzbalance, „Stimme über Beat“
+- **Mikro-Profil**: gleicht Mikro und Raum vor der Chain aus, für alle neuen Projekte
 - **Tipps ohne KI**: was an der Aufnahme auffällt, mit Klick zum Beheben
 - **Live-Spektrum** deiner Stimme gegen den Beat
 - **Eigene Presets** (auf Wunsch samt Slot-Plugins) und **A/B-Vergleich**
@@ -111,7 +118,7 @@ Dazu kommen:
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.7-Windows.zip](release/VoxChain-AI-1.7-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.8-Windows.zip](release/VoxChain-AI-1.8-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.

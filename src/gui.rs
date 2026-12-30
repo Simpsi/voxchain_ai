@@ -3,10 +3,11 @@
 //! knobs; a click on the name opens all settings), and meters, spectrum and analysis at the
 //! bottom. Everything explanatory lives in the help window.
 
-use crate::ai::{build_app_prompt, names_match, parse_pasted, AiJob, AiMode, AiRequest, AiStatus, Config, VoiceProfile, BEAT_FIT_PROMPT, MODELS};
+use crate::ai::{build_app_prompt, names_match, parse_pasted, AiJob, AiMode, AiRequest, AiStatus, Config, MicProfile, VoiceProfile, BEAT_FIT_PROMPT, MODELS};
 use crate::dsp::analyzer::{note_name, AnalysisResult, NOTE_NAMES};
 use crate::host::{scan, SlotJob, SlotPos, SlotView, NUM_SLOTS};
 use crate::check::{self, Tip};
+use crate::mic::{self, MicCurve};
 use crate::model::{ranges, ChainSpec, ExternalStep, FxType, Key, SatType, Scale, Settings, Slot, TuneS};
 use crate::params::{AbSide, HistoryItem, VoxParams};
 use crate::spectrum::SpectrumView;
@@ -15,7 +16,7 @@ use crate::user_presets::{self, UserPreset};
 use crate::{plugins, presets, Shared, ANALYSIS_NONE, ANALYSIS_START, ANALYSIS_STOP};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
-use nice_plug::prelude::{BoolParam, Enum, EnumParam, Param};
+use nice_plug::prelude::{BoolParam, Enum, EnumParam, FloatParam, Param};
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, KeyCapture, NiceEguiApp, RepaintNotifier};
 use parking_lot::Mutex;
 use std::cell::Cell;
@@ -79,10 +80,18 @@ const HELP: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Mikro-Profil",
+        &[
+            "Gleicht dein Mikro und deinen Raum aus, bevor die Chain anfängt: Lautstärke, EQ und ein sanftes Gate. So bekommt jedes Preset eine ausgeglichene Stimme.",
+            "Einmessen: „Analysieren“, 20 Sekunden trockene Vocals abspielen, unten links „Mikro“ anklicken und „Einmessen“ drücken. Der Input-Knopf geht dabei auf 0.",
+            "Presets und die KI ändern daran nichts. Jedes neue VoxChain startet damit; in alten Projekten „Gespeichertes laden“. Neues Mikro oder anderer Raum: neu einmessen. Für Aufnahmen von anderen ausschalten.",
+        ],
+    ),
+    (
         "Tipps (Stimme prüfen)",
         &[
             "Nach dem Analysieren steht neben dem Knopf, wie viele Tipps es gibt. Sie zeigen, was an deiner Aufnahme auffällt, z. B. „Mulmig um 300 Hz“, und beheben es per Klick. Ohne KI und ohne Internet.",
-            "Ein Preset überschreibt diese Einstellungen: erst das Preset wählen, dann die Tipps übernehmen.",
+            "Ein Preset überschreibt diese Einstellungen (das Mikro-Profil nicht): erst das Preset wählen, dann die Tipps übernehmen.",
         ],
     ),
     (
@@ -558,6 +567,7 @@ pub struct VoxGui {
     detail: Option<Module>,
     /// the Auto-Level settings are open
     show_level: bool,
+    show_mic: bool,
     /// tips from the last analysis
     show_tips: bool,
     /// since when the beat input has been silent while FL plays
@@ -663,6 +673,7 @@ impl VoxGui {
             info_new: false,
             detail: None,
             show_level: false,
+            show_mic: false,
             show_tips: false,
             beat_silent_since: None,
             level: LevelWatch::default(),
@@ -709,10 +720,11 @@ impl VoxGui {
             Vec::new()
         };
         let settings = self.live_settings();
+        let mic_now = self.params.mic();
         let (analysis, history, current) = {
             let ai = self.params.ai.read();
             (
-                ai.analysis.clone(),
+                ai.analysis.as_ref().map(|a| mic::as_if(a, &mic_now)),
                 ai.history.iter().map(|h| (h.prompt.clone(), h.chain_name.clone())).collect(),
                 ChainSpec {
                     name: ai.chain_name.clone(),
@@ -741,7 +753,7 @@ impl VoxGui {
             vst3_names,
             voice_profile: match self.params.ai.read().analysis.as_ref() {
                 Some(a) if a.vocal_present => None,
-                _ => self.config.voice_profile.as_ref().map(|v| v.analysis.clone()),
+                _ => self.config.voice_profile.as_ref().map(|v| mic::as_if(&v.analysis, &mic_now)),
             },
         }
     }
@@ -1175,7 +1187,8 @@ impl VoxGui {
     fn poll_analysis(&mut self) {
         // the audio thread hands over plain data; the allocating result is built here
         let res = self.shared.analysis_result.lock().take().map(|s| s.to_result());
-        if let Some(r) = res {
+        if let Some(mut r) = res {
+            r.mic = self.params.mic();
             self.analysis_started = None;
             match (r.vocal_present, r.beat.is_some()) {
                 (false, false) => {
@@ -1416,6 +1429,9 @@ impl VoxGui {
         }
         if self.show_level {
             self.level_window(&ctx, &setter);
+        }
+        if self.show_mic {
+            self.mic_window(&ctx, &setter);
         }
         if self.show_info {
             self.info_window(&ctx);
@@ -1974,6 +1990,7 @@ impl VoxGui {
         if hr.clicked() {
             self.detail = if open { None } else { Some(m) };
             self.show_tips = false;
+            self.show_mic = false;
             self.show_level = false;
         }
         let name_col = if hr.hovered() || open {
@@ -2267,12 +2284,25 @@ impl VoxGui {
             self.show_level = !self.show_level;
             if self.show_level {
                 self.detail = None;
+                self.show_mic = false;
             }
         }
         if resp.secondary_clicked() {
             setter.begin_set_parameter(&p.lvl_on);
             setter.set_parameter(&p.lvl_on, !lvl_on);
             setter.end_set_parameter(&p.lvl_on);
+        }
+
+        // the mic profile under the Output knob (it is the very first thing in the chain, but
+        // there is no room left of the input)
+        let mr = Rect::from_center_size(pos2(r.left() + 113.0, r.center().y + 73.0), vec2(64.0, 20.0));
+        let resp = ui
+            .interact(mr, ui.scope_id().with("mic_profile"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Mikro-Profil: gleicht dein Mikro und deinen Raum aus, bevor die Chain anfängt.\nKlick: einmessen und einstellen");
+        led_text_pill(&painter, mr, p.mic_on.value(), base, resp.hovered() || self.show_mic, "Mikro");
+        if resp.clicked() {
+            self.open_mic(!self.show_mic);
         }
 
         let sh = self.shared.clone();
@@ -2379,6 +2409,7 @@ impl VoxGui {
                     if button_sized(ui, &label, kind, true, tips_w, 34.0).on_hover_text("Was an deiner Stimme auffällt und wie du es behebst, ohne KI").clicked() {
                         self.show_tips = !self.show_tips;
                         self.detail = None;
+                        self.show_mic = false;
                     }
                 }
             });
@@ -2419,7 +2450,7 @@ impl VoxGui {
     /// Tips for the analysed voice at the current settings.
     fn tips(&self) -> Vec<Tip> {
         let s = self.live_settings();
-        self.params.ai.read().analysis.as_ref().map(|a| check::tips(a, &s)).unwrap_or_default()
+        self.params.ai.read().analysis.as_ref().map(|a| check::tips(a, &s, &self.params.mic())).unwrap_or_default()
     }
 
     /// The tips without the AI: what stands out in the voice, each with its fix.
@@ -2427,6 +2458,8 @@ impl VoxGui {
         let tips = self.tips();
         let mut open = true;
         let mut apply: Option<(String, Settings)> = None;
+        let mic_on = self.params.mic_on.value();
+        let mut open_mic = false;
         egui::Window::new("Stimme geprüft")
             .id(egui::Id::unique("tips"))
             .open(&mut open)
@@ -2458,6 +2491,9 @@ impl VoxGui {
                     });
                 }
                 ui.add_space(6.0);
+                if !mic_on && !tips.is_empty() && button_sized(ui, "Lieber einmal für immer: Mikro-Profil …", Btn::Chip, true, 0.0, 24.0).on_hover_text("Gleicht dein Mikro vor der Chain aus, Presets ändern daran nichts.").clicked() {
+                    open_mic = true;
+                }
                 ui.label(RichText::new("Aus der letzten Analyse, verglichen mit einer durchschnittlichen Stimme. Dein Ohr entscheidet.").font(body(12.0)).color(TEXT_FAINT));
             });
         if let Some((what, s)) = apply {
@@ -2474,6 +2510,9 @@ impl VoxGui {
         }
         if !open {
             self.show_tips = false;
+        }
+        if open_mic {
+            self.open_mic(true);
         }
     }
 
@@ -2494,7 +2533,7 @@ impl VoxGui {
     /// What the analysis display needs, read under the lock (the whole result is large).
     fn analysis_view(&self) -> AnalysisView {
         let ai = self.params.ai.read();
-        let Some(a) = ai.analysis.as_ref() else {
+        let Some(a) = ai.analysis.as_ref().map(|a| mic::as_if(a, &self.params.mic())) else {
             return AnalysisView::default();
         };
         let mode = |minor: bool| if minor { Scale::Minor } else { Scale::Major };
@@ -2720,6 +2759,151 @@ impl VoxGui {
             });
         if !open {
             self.show_level = false;
+        }
+    }
+
+    fn open_mic(&mut self, open: bool) {
+        self.show_mic = open;
+        if open {
+            // another VoxChain may have saved one meanwhile
+            self.config = Config::load();
+            self.show_level = false;
+            self.show_tips = false;
+            self.detail = None;
+        }
+    }
+
+    /// Puts a mic profile into this instance.
+    fn apply_mic(&self, setter: &ParamSetter, m: &MicCurve) {
+        let p = &self.params;
+        let m = m.sanitized();
+        let set = |param: &FloatParam, v: f32| {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, v);
+            setter.end_set_parameter(param);
+        };
+        set(&p.mic_gain, m.gain_db);
+        set(&p.mic_hpf, m.hpf_hz);
+        for (param, v) in p.mic_eq().into_iter().zip(m.eq_db) {
+            set(param, v);
+        }
+        set(&p.mic_gate, m.gate_db);
+        setter.begin_set_parameter(&p.mic_on);
+        setter.set_parameter(&p.mic_on, m.on);
+        setter.end_set_parameter(&p.mic_on);
+    }
+
+    /// The mic profile: on/off, its curve, measuring, the saved one.
+    fn mic_window(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
+        let mut open = true;
+        let now = self.params.mic();
+        let busy = self.analysis_busy();
+        let measured = self.params.ai.read().analysis.as_ref().map(mic::measure).unwrap_or(Err("Erst mit Gesang analysieren."));
+        let saved = self.config.mic_profile.clone();
+        // the parameters round a little
+        let same = |a: &MicCurve, b: &MicCurve| {
+            let near = |x: f32, y: f32| (x - y).abs() < 0.11;
+            near(a.gain_db, b.gain_db) && near(a.hpf_hz, b.hpf_hz) && near(a.gate_db, b.gate_db) && a.eq_db.iter().zip(b.eq_db).all(|(x, y)| near(*x, y))
+        };
+        let saved_here = saved.as_ref().is_some_and(|s| same(&s.curve, &now));
+        let up_to_date = measured.as_ref().is_ok_and(|m| same(m, &now));
+        let (mut switch_to, mut save, mut load, mut delete) = (None, false, false, false);
+        let s = ctx.content_rect();
+        egui::Window::new("Mikro-Profil")
+            .id(egui::Id::unique("mic_profile"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -(s.height() - 500.0).max(0.0)))
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                if now.is_flat() {
+                    ui.label(RichText::new("Einmal einmessen, dann bekommt jedes Preset eine ausgeglichene Stimme:").color(TEXT));
+                    ui.add_space(4.0);
+                    for t in [
+                        "1.  „Analysieren“ drücken und 20 Sekunden trockene Vocals abspielen (ohne andere Effekte davor).",
+                        "2.  Hier „Einmessen“ drücken.",
+                    ] {
+                        ui.label(RichText::new(t).color(TEXT_DIM));
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        let (r, resp) = ui.allocate_exact_size(vec2(92.0, 24.0), Sense::click());
+                        led_text_pill(ui.painter(), r, now.on, WINDOW, resp.hovered(), if now.on { "An" } else { "Aus" });
+                        if resp.on_hover_text("Zum Vergleichen aus- und anschalten").clicked() && !busy {
+                            switch_to = Some(!now.on);
+                        }
+                        ui.label(RichText::new("läuft vor der ganzen Chain").color(TEXT_DIM));
+                    });
+                    ui.add_space(6.0);
+                    mic_curve(ui, &now);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(mic::describe(&now)).color(TEXT));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let ok = measured.is_ok() && !busy && !up_to_date;
+                    if button_sized(ui, if now.is_flat() { "Einmessen" } else { "Neu einmessen" }, Btn::Primary, ok, 130.0, 30.0)
+                        .on_hover_text("Aus der letzten Analyse. Wird gespeichert und gilt für jedes neue VoxChain.")
+                        .clicked()
+                        && ok
+                    {
+                        save = true;
+                    }
+                    if let Some(p) = &saved {
+                        if !saved_here && button_sized(ui, "Gespeichertes laden", Btn::Secondary, !busy, 130.0, 30.0).on_hover_text(format!("Vom {}", p.date())).clicked() && !busy {
+                            load = true;
+                        }
+                        if button_sized(ui, "Löschen", Btn::Secondary, !busy, 80.0, 30.0).on_hover_text("Profil vergessen und hier ausschalten. Andere Projekte behalten ihres.").clicked() && !busy {
+                            delete = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let note = match (&measured, &saved) {
+                    _ if busy => "Analyse läuft …".to_string(),
+                    (_, Some(p)) if saved_here => format!("Gespeichert am {}. Neue VoxChains starten damit, alte Projekte bleiben, wie sie sind.", p.date()),
+                    (Err(e), _) => e.to_string(),
+                    (Ok(_), Some(p)) => format!("Gespeichert ist ein Profil vom {}.", p.date()),
+                    (Ok(_), None) => "Die Analyse ist da, du kannst einmessen.".to_string(),
+                };
+                ui.label(RichText::new(note).font(body(12.0)).color(TEXT_FAINT));
+            });
+        if let Some(on) = switch_to {
+            self.apply_mic(setter, &MicCurve { on, ..now });
+        }
+        if load {
+            if let Some(p) = &saved {
+                self.apply_mic(setter, &MicCurve { on: true, ..p.curve });
+                self.set_status("✔ Mikro-Profil geladen", StatusKind::Ok);
+            }
+        }
+        if save {
+            if let Ok(m) = measured {
+                self.apply_mic(setter, &m);
+                // the profile brings the voice to its level: the knob would come on top
+                let g = &self.params.in_gain;
+                if g.value().abs() > 0.05 {
+                    setter.begin_set_parameter(g);
+                    setter.set_parameter(g, 0.0);
+                    setter.end_set_parameter(g);
+                }
+                let profile = MicProfile::new(m);
+                match self.save_config(vec![Box::new(move |c: &mut Config| c.mic_profile = Some(profile))]) {
+                    Ok(()) => self.set_status("✔ Mikro eingemessen, gilt für jedes neue VoxChain", StatusKind::Ok),
+                    Err(e) => self.set_status(format!("Mikro-Profil läuft hier, ließ sich aber nicht speichern: {e}"), StatusKind::Err),
+                }
+            }
+        }
+        if delete {
+            self.apply_mic(setter, &MicCurve::default());
+            match self.save_config(vec![Box::new(|c: &mut Config| c.mic_profile = None)]) {
+                Ok(()) => self.set_status("Mikro-Profil gelöscht", StatusKind::Info),
+                Err(e) => self.set_status(format!("Nicht gelöscht: {e}"), StatusKind::Err),
+            }
+        }
+        if !open {
+            self.show_mic = false;
         }
     }
 
@@ -3633,6 +3817,28 @@ fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter,
 const FX_TYPE_W: f32 = 116.0;
 const FX_RATE_W: f32 = 100.0;
 
+/// The EQ of the mic profile on a small display, 40 Hz to 18 kHz, ±8 dB.
+fn mic_curve(ui: &mut Ui, m: &MicCurve) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    let painter = ui.painter_at(r);
+    painter.rect_filled(r, 6.0, LCD);
+    let x_of = |f: f32| r.left() + 6.0 + (r.width() - 12.0) * (f / 40.0).ln() / (18_000.0f32 / 40.0).ln();
+    let y_of = |db: f32| r.center().y - 4.0 - db.clamp(-8.0, 8.0) / 8.0 * (r.height() * 0.5 - 12.0);
+    painter.hline(r.x_range(), y_of(0.0), egui::Stroke::new(1.0, LCD_FAINT));
+    for (f, label) in [(100.0, "100"), (300.0, "300"), (1000.0, "1k"), (3000.0, "3k"), (10_000.0, "10k")] {
+        painter.vline(x_of(f), r.y_range(), egui::Stroke::new(1.0, LCD_LINE));
+        painter.text(pos2(x_of(f), r.bottom() - 7.0), Align2::CENTER_CENTER, label, lcd_font(14.0), LCD_DIM);
+    }
+    let n = 110;
+    let pts: Vec<egui::Pos2> = (0..=n)
+        .map(|i| {
+            let f = 40.0 * (18_000.0f32 / 40.0).powf(i as f32 / n as f32);
+            pos2(x_of(f), y_of(m.response_db(f)))
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, if m.on { LCD_INK } else { LCD_FAINT })));
+}
+
 /// What an effect does, and the names of its two character controls.
 fn fx_labels(k: FxType) -> (&'static str, &'static str, &'static str) {
     match k {
@@ -4006,7 +4212,7 @@ mod tests {
 
     #[test]
     fn help_covers_the_new_features_briefly() {
-        for t in ["REC", "Stimmton", "Tipps", "Effekte", "Stack", "Smooth", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
+        for t in ["REC", "Stimmton", "Tipps", "Mikro-Profil", "Effekte", "Stack", "Smooth", "Auto-Level", "Throw", "Fuzz", "De-Breath"] {
             let i = help_index(t).unwrap_or_else(|| panic!("help section {t}"));
             assert!(HELP[i].1.len() <= 3, "{t}: at most 3 lines");
         }

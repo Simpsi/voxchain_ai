@@ -5,6 +5,7 @@ pub mod check;
 pub mod dsp;
 pub mod gui;
 pub mod host;
+pub mod mic;
 pub mod model;
 pub mod params;
 pub mod plugins;
@@ -160,7 +161,7 @@ impl Default for Scratch {
 impl Default for VoxChain {
     fn default() -> Self {
         crash::install();
-        let params = Arc::new(VoxParams::default());
+        let params = Arc::new(VoxParams::with_mic(&ai::Config::load_mic()));
         let repaint = RepaintNotifier::new();
         // a finished slot job shows in the status line even while no audio runs
         let r = repaint.clone();
@@ -297,6 +298,7 @@ impl Plugin for VoxChain {
         self.slots_fresh = true;
         let dsp = self.dsp.as_mut().unwrap();
         let s = self.params.settings();
+        dsp.set_mic(&self.params.mic());
         dsp.set(&s, 120.0);
         // take the tune state over at once: the latency is final now, process() reports the same
         dsp.settle();
@@ -392,6 +394,7 @@ impl Plugin for VoxChain {
                 tempo,
                 fx_lag,
             );
+            dsp.set_mic(&self.params.mic());
             dsp.set_throw_now(self.params.dly_throw_now.value());
             dsp.set_smooth_listen(scope_on && !self.offline && s.smooth.enabled && self.shared.sm_listen.load(Ordering::Relaxed));
             dsp.set(&s, tempo);
@@ -761,7 +764,7 @@ mod tests {
             Some(ParamValue::Bool(b)) => Some(*b),
             _ => None,
         };
-        for id in ["ds_rel", "tune_rec", "lvl_on", "stk_on", "lvl_fast", "fx1_on", "fx2_on"] {
+        for id in ["ds_rel", "tune_rec", "lvl_on", "stk_on", "lvl_fast", "fx1_on", "fx2_on", "mic_on"] {
             assert_eq!(bool_of(id), Some(false), "{id}");
         }
         assert_eq!(bool_of("stk_inkey"), Some(true));
