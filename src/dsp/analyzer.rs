@@ -189,6 +189,14 @@ pub struct AnalysisSummary {
     pub sidechain_corr: f32,
 }
 
+impl AnalysisResult {
+    /// The beat also runs through the vocal track, so the vocal numbers describe the mix. A high
+    /// correlation without a beat only means that the sidechain mirrors the vocal.
+    pub fn beat_in_vocal(&self) -> bool {
+        self.beat.is_some() && self.sidechain_corr > 0.5
+    }
+}
+
 impl AnalysisSummary {
     /// The serialisable result (allocates: call it on the GUI thread).
     pub fn to_result(&self) -> AnalysisResult {

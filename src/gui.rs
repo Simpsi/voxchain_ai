@@ -1194,6 +1194,14 @@ impl VoxGui {
                 (false, false) => {
                     self.set_status("Nichts erkannt – Play drücken, während Vocals laufen.", StatusKind::Err);
                 }
+                (true, false) if r.sidechain_corr > 0.998 => {
+                    self.set_status_more(
+                        format!("✔ Vocals analysiert ({:.0} s), ohne Beat", r.active_seconds),
+                        format!("Vocals analysiert ({:.0} s). Am Sidechain hängt kein Beat, dort kommt nur deine Stimme an. Für Tipps und Mikro-Profil reicht das. Mit Beat: Hilfe › „Beat verbinden“.", r.active_seconds),
+                        StatusKind::Ok,
+                    );
+                    self.params.ai.write().analysis = Some(r);
+                }
                 (true, false) => {
                     self.set_status_more(
                         format!("Vocals analysiert ({:.0} s), aber kein Beat", r.active_seconds),
@@ -1209,7 +1217,7 @@ impl VoxGui {
                     self.set_status("✔ Beat analysiert (ohne Gesang)", StatusKind::Ok);
                     self.params.ai.write().analysis = Some(r);
                 }
-                (true, true) if r.sidechain_corr > 0.5 => {
+                (true, true) if r.beat_in_vocal() => {
                     // a dry vocal and a beat are nearly independent; this much in common means a
                     // routing mistake, and the vocal numbers then describe the mix
                     self.set_status_more(
@@ -2549,7 +2557,7 @@ impl VoxGui {
         // the beat's tuning comes with a key taken from the beat
         let tuning = matches!(key, Some((_, _, "Beat"))).then(|| ranges::TUNE_REF.clamp(a.beat_tuning_cents.round()));
         let vocal = a.vocal_present.then(|| (a.active_rms_db, (a.input_gain_db + (-18.0 - a.active_rms_db)).clamp(-24.0, 24.0)));
-        let fit = a.fit.as_ref().map(|f| {
+        let fit = a.fit.as_ref().filter(|_| a.beat.is_some()).map(|f| {
             let m = f.presence_margin_db();
             (m, (f.output_gain_db + (4.0 - m)).clamp(-24.0, 12.0))
         });

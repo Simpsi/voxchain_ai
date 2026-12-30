@@ -333,6 +333,11 @@ impl MixAnalyzer {
         self.active = false;
     }
 
+    /// The sidechain carries the vocal itself: FL does that while no beat is routed to it.
+    fn mirrored(&self) -> bool {
+        self.input_correlation() > 0.998
+    }
+
     /// Correlation of the vocal input with the sidechain over the whole analysis (0 = independent).
     pub fn input_correlation(&self) -> f32 {
         finite((self.corr_vb / (self.corr_vv * self.corr_bb).sqrt().max(1e-20)) as f32, 0.0)
@@ -346,14 +351,30 @@ impl MixAnalyzer {
     /// `beat` = sidechain (mono). Non-finite samples count as silence.
     #[inline]
     pub fn push(&mut self, vin: f32, vout: f32, beat: f32) {
+        self.correlate(vin, beat);
+        self.push_frame(vin, vout, beat);
+    }
+
+    /// Compares the vocal track with the sidechain. `raw` is the input before the mic profile:
+    /// its EQ would hide that both are the same signal.
+    #[inline]
+    pub fn correlate(&mut self, raw: f32, beat: f32) {
+        if !self.active {
+            return;
+        }
+        let (v, b) = (clean(raw) as f64, clean(beat) as f64);
+        self.corr_vb += v * b;
+        self.corr_vv += v * v;
+        self.corr_bb += b * b;
+    }
+
+    /// `push` without the comparison.
+    pub fn push_frame(&mut self, vin: f32, vout: f32, beat: f32) {
         if !self.active {
             return;
         }
         let (vin, vout, beat) = (clean(vin), clean(vout), clean(beat));
         let (vi, b) = (vin as f64, beat as f64);
-        self.corr_vb += vi * b;
-        self.corr_vv += vi * vi;
-        self.corr_bb += b * b;
         self.beat_peak = self.beat_peak.max(beat.abs());
 
         // band frames: processed vocal and beat
@@ -560,7 +581,7 @@ impl MixAnalyzer {
         // An unconnected sidechain that just mirrors the vocal input is not a beat. Only a copy
         // counts: a vocal track that also carries the beat (a bounce, heavy bleed) correlates
         // with the real beat at 0.9–0.97, and that beat must still be analysed.
-        if self.input_correlation() > 0.998 {
+        if self.mirrored() {
             return None;
         }
         let rms_db = gain_to_db((self.beat_sq / self.beat_n as f64).sqrt() as f32);
@@ -610,7 +631,8 @@ impl MixAnalyzer {
         AnalysisSummary {
             vocal,
             beat: self.beat_summary(),
-            fit: self.fit_summary(),
+            // a mirrored vocal is no beat to compare with
+            fit: if self.mirrored() { None } else { self.fit_summary() },
             sidechain_corr: self.input_correlation(),
         }
     }

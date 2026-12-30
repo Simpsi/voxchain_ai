@@ -156,7 +156,7 @@ pub fn measure(a: &AnalysisResult) -> Result<MicCurve, &'static str> {
     if !a.vocal_present {
         return Err("Erst mit Gesang analysieren.");
     }
-    if a.sidechain_corr > 0.5 {
+    if a.beat_in_vocal() {
         return Err("Der Beat läuft über die Vocal-Spur, so lässt sich das Mikro nicht messen.");
     }
     if a.active_seconds < 10.0 {
@@ -373,7 +373,7 @@ mod tests {
         assert!(measure(&AnalysisResult::default()).is_err());
         for a in [
             AnalysisResult { active_seconds: 4.0, ..voice([0.0; 6]) },
-            AnalysisResult { sidechain_corr: 0.9, ..voice([0.0; 6]) },
+            AnalysisResult { sidechain_corr: 0.9, beat: Some(Default::default()), ..voice([0.0; 6]) },
             AnalysisResult { peak_db: 0.0, ..voice([0.0; 6]) },
             AnalysisResult { bands_db: vec![], ..voice([0.0; 6]) },
         ] {

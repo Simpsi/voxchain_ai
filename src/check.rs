@@ -57,7 +57,7 @@ pub fn tips(a: &AnalysisResult, now: &Settings, mic: &MicCurve) -> Vec<Tip> {
     if !a.vocal_present {
         return out;
     }
-    if a.sidechain_corr > 0.5 {
+    if a.beat_in_vocal() {
         out.push(Tip {
             title: "Beat läuft über die Vocal-Spur".into(),
             text: "Die Messung enthält den Beat, darum gibt es keine Tipps zur Stimme. Regler unter der Vocal-Spur auf 0 % stellen und neu analysieren.".into(),
@@ -332,7 +332,7 @@ mod tests {
         let a = AnalysisResult { peak_db: 2.0, input_gain_db: 8.0, active_rms_db: -14.5, ..voice() };
         let s = Settings { input_gain_db: 8.0, ..Default::default() };
         assert!(!titles(&a, &s).contains(&"Aufnahme übersteuert".to_string()));
-        let a = AnalysisResult { sidechain_corr: 0.9, noise_floor_db: -20.0, ..voice() };
+        let a = AnalysisResult { sidechain_corr: 0.9, beat: Some(Default::default()), noise_floor_db: -20.0, ..voice() };
         assert_eq!(titles(&a, &s), vec!["Beat läuft über die Vocal-Spur"]);
     }
 

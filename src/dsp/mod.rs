@@ -579,6 +579,7 @@ impl VoxDsp {
         let x = if x.is_finite() { x } else { 0.0 };
         let beat = clean_beat(beat);
         let vin = self.mic.process(x) * self.in_gain.next();
+        self.mix.correlate(x, 0.5 * (beat.0 + beat.1));
         self.meters.in_peak = self.meters.in_peak.max(vin.abs());
         let beat_mono = 0.5 * (beat.0 + beat.1);
         self.meters.beat_peak = self.meters.beat_peak.max(beat_mono.abs());
@@ -721,7 +722,7 @@ impl VoxDsp {
         self.meters.out_peak = self.meters.out_peak.max(ol.abs().max(or.abs()));
         if self.mix.active {
             let beat = clean_beat(beat);
-            self.mix.push(vin, 0.5 * (ol + or), 0.5 * (beat.0 + beat.1));
+            self.mix.push_frame(vin, 0.5 * (ol + or), 0.5 * (beat.0 + beat.1));
         }
         (ol, or)
     }
@@ -1138,6 +1139,32 @@ mod tests {
         let mut t = s;
         t.reverb.throw_pct = 100.0;
         assert!(render(&t, &v, &b) != base, "reverb throw");
+    }
+
+    /// Without a beat FL puts the vocal itself on the sidechain: that is no beat on the vocal
+    /// track, and tips and mic profile have to work, also with a profile already running.
+    #[test]
+    fn vocal_mirrored_on_the_sidechain_is_a_clean_vocal() {
+        let sr = 48000.0;
+        let x = super::pitch::tests::voice_like(sr, 196.0, 12 * 48000);
+        let curve = crate::mic::MicCurve { on: true, gain_db: 4.0, hpf_hz: 90.0, eq_db: [-4.0, -5.0, 2.0, 4.0, 3.0, 5.0], gate_db: -60.0 };
+        for mic in [crate::mic::MicCurve::default(), curve] {
+            let mut dsp = VoxDsp::new(sr);
+            dsp.set_mic(&mic);
+            dsp.set(&Settings::default(), 120.0);
+            dsp.settle();
+            dsp.analysis_start(0.0, 0.0);
+            for &v in &x {
+                dsp.process(0.5 * v, 0.5 * v, (0.5 * v, 0.5 * v));
+            }
+            dsp.analysis_stop();
+            let mut r = dsp.analysis_done.take().unwrap().to_result();
+            r.mic = mic;
+            assert!(r.vocal_present && r.beat.is_none() && r.fit.is_none(), "corr {}", r.sidechain_corr);
+            assert!(!r.beat_in_vocal());
+            assert!(crate::mic::measure(&r).is_ok(), "{:?}", crate::mic::measure(&r));
+            assert!(crate::check::tips(&r, &Settings::default(), &mic).iter().all(|t| !t.title.contains("Beat")));
+        }
     }
 
     #[test]
