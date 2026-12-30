@@ -128,6 +128,10 @@ pub struct VoxChain {
     /// check that the beat arrives through the VST3 interface
     #[cfg(feature = "test-hooks")]
     beat_thru: bool,
+    /// test hook (VOXCHAIN_TEST_AUDIO): raw f32 pairs (vocal, beat), looped in place of the
+    /// host's input, for screenshots of the standalone
+    #[cfg(feature = "test-hooks")]
+    test_audio: (Vec<(f32, f32)>, usize),
 }
 
 struct Scratch {
@@ -186,6 +190,17 @@ impl Default for VoxChain {
             repaint_wait: 0,
             #[cfg(feature = "test-hooks")]
             beat_thru: std::env::var_os("VOXCHAIN_TEST_BEAT_THRU").is_some(),
+            #[cfg(feature = "test-hooks")]
+            test_audio: (
+                std::env::var_os("VOXCHAIN_TEST_AUDIO")
+                    .and_then(|p| std::fs::read(p).ok())
+                    .map(|b| {
+                        let f = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                        b.chunks_exact(8).map(|c| (f(&c[..4]), f(&c[4..]))).collect()
+                    })
+                    .unwrap_or_default(),
+                0,
+            ),
         }
     }
 }
@@ -407,6 +422,14 @@ impl Plugin for VoxChain {
                 let b = match (beat_l, beat_r) {
                     (Some(bl), Some(br)) if i < bl.len() && i < br.len() => (bl[i], br[i]),
                     _ => (0.0, 0.0),
+                };
+                #[cfg(feature = "test-hooks")]
+                let (l, r, b) = if self.test_audio.0.is_empty() {
+                    (l, r, b)
+                } else {
+                    let (v, b) = self.test_audio.0[self.test_audio.1];
+                    self.test_audio.1 = (self.test_audio.1 + 1) % self.test_audio.0.len();
+                    (v, v, (b, b))
                 };
                 // a broken host sample must not reach the meters, the spectrum or the analysis
                 sc.beat[k] = if b.0.is_finite() && b.1.is_finite() { b } else { (0.0, 0.0) };
