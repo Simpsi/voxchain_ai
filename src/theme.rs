@@ -861,7 +861,11 @@ pub fn lcd_meter(painter: &Painter, rect: Rect, lin: f32) {
 
 /// Column header inside the preset menu.
 pub fn menu_header(ui: &mut Ui, title: &str) {
-    ui.label(egui::RichText::new(title).font(bold(12.0)).color(TEXT_FAINT));
+    ui.horizontal(|ui| {
+        // in line with the text of the entries below
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.label(egui::RichText::new(title).font(bold(12.0)).color(TEXT_FAINT));
+    });
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, with_alpha(Color32::WHITE, 0.18)));
 }
@@ -908,6 +912,9 @@ pub fn apply_visuals(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
+        // always visible: egui's default shows them under the mouse only, and a list that happens
+        // to end between two lines (help, presets) looked complete
+        s.spacing.scroll = egui::style::ScrollStyle { foreground_color: true, dormant_background_opacity: 0.0, dormant_handle_opacity: 0.35, ..egui::style::ScrollStyle::thin() };
         s.text_styles.insert(egui::TextStyle::Body, body(13.5));
         s.text_styles.insert(egui::TextStyle::Button, body(13.5));
         s.text_styles.insert(egui::TextStyle::Heading, bold(18.0));

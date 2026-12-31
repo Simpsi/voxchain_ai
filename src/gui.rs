@@ -1601,7 +1601,7 @@ impl VoxGui {
         }
     }
 
-    /// Factory, artist and own presets in four columns.
+    /// Factory, artist and own presets in columns.
     fn preset_menu(&mut self, setter: &ParamSetter, resp: &egui::Response) {
         let name = self.current_name();
         let mut chosen: Option<(usize, usize)> = None;
@@ -1615,7 +1615,7 @@ impl VoxGui {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.spacing_mut().button_padding.y = 3.0;
+                ui.spacing_mut().button_padding = vec2(MENU_PAD, 3.0);
                 ui.horizontal_top(|ui| {
                     let separator = |ui: &mut Ui| {
                         ui.add_space(6.0);
@@ -1624,29 +1624,35 @@ impl VoxGui {
                         ui.add_space(6.0);
                     };
                     let button_font = egui::TextStyle::Button.resolve(ui.style());
-                    for (gi, g) in self.presets.iter().enumerate() {
+                    let sizes: Vec<usize> = self.presets.iter().map(|g| g.presets.len()).collect();
+                    for column in preset_columns(&sizes) {
                         // each column as wide as its longest entry, so short artist lists stay narrow
+                        let groups = &self.presets[column.clone()];
                         let painter = ui.painter();
-                        let widest = g
-                            .presets
+                        let widest = groups
                             .iter()
-                            .map(|p| text_width(painter, &p.label, &button_font) + 18.0)
-                            .fold(text_width(painter, g.title, &bold(12.0)) + 4.0, f32::max);
+                            .flat_map(|g| g.presets.iter().map(|p| text_width(painter, &p.label, &button_font)).chain([text_width(painter, g.title, &bold(12.0))]))
+                            .fold(0.0, f32::max);
                         ui.vertical(|ui| {
-                            ui.set_width(widest.clamp(60.0, 230.0));
-                            menu_header(ui, g.title);
-                            for (pi, p) in g.presets.iter().enumerate() {
-                                let r = ui.add(egui::Button::selectable(p.spec.name == name, p.label.as_str()).min_size(vec2(ui.available_width(), 0.0)));
-                                if r.clicked() {
-                                    chosen = Some((gi, pi));
-                                    ui.close();
+                            ui.set_width((widest + 2.0 * MENU_PAD + 2.0).clamp(60.0, 230.0));
+                            for (gi, g) in column.clone().zip(groups) {
+                                if gi > column.start {
+                                    ui.add_space(12.0);
+                                }
+                                menu_header(ui, g.title);
+                                for (pi, p) in g.presets.iter().enumerate() {
+                                    let r = ui.add(egui::Button::selectable(p.spec.name == name, p.label.as_str()).min_size(vec2(ui.available_width(), 0.0)));
+                                    if r.clicked() {
+                                        chosen = Some((gi, pi));
+                                        ui.close();
+                                    }
                                 }
                             }
                         });
                         separator(ui);
                     }
                     ui.vertical(|ui| {
-                        ui.set_width(190.0);
+                        ui.set_width(200.0);
                         menu_header(ui, "Meine Presets");
                         if ui
                             .add(egui::Button::selectable(false, RichText::new("+ Aktuelle speichern…").color(CANDY_LIGHT)).min_size(vec2(ui.available_width(), 0.0)))
@@ -1657,12 +1663,10 @@ impl VoxGui {
                         }
                         egui::ScrollArea::vertical().id_salt("user_presets").max_height(300.0).show(ui, |ui| {
                             for (i, up) in self.user_presets.iter().enumerate() {
-                                let short: String = if up.spec.name.chars().count() > 22 {
-                                    up.spec.name.chars().take(21).chain(std::iter::once('…')).collect()
-                                } else {
-                                    up.spec.name.clone()
-                                };
-                                let text = if up.has_slots() { format!("{short} 🔌") } else { short };
+                                // one line that ends before the ✖
+                                let plug = if up.has_slots() { " 🔌" } else { "" };
+                                let max_w = ui.available_width() - MENU_PAD - 22.0 - text_width(ui.painter(), plug, &button_font);
+                                let text = fit_text(ui.painter(), &up.spec.name, button_font.clone(), max_w) + plug;
                                 let r = ui
                                     .add(egui::Button::selectable(up.spec.name == name, text).min_size(vec2(ui.available_width(), 0.0)))
                                     .on_hover_text(if up.has_slots() { format!("{} · mit Plugin-Slots", up.spec.name) } else { up.spec.name.clone() });
@@ -2187,8 +2191,9 @@ impl VoxGui {
                 if list.is_none() {
                     list = Some(scan::scan());
                 }
+                ui.spacing_mut().button_padding = vec2(MENU_PAD, 4.0);
                 ui.label(RichText::new(format!("Plugin laden · {}", pos.label())).font(bold(14.0)));
-                ui.horizontal(|ui| {
+                row(ui, 26.0, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut search).hint_text("Suchen").desired_width(250.0));
                     if button(ui, "↻", Btn::Chip, true, 0.0).on_hover_text("VST3-Ordner neu lesen").clicked() {
                         list = Some(scan::scan());
@@ -3441,6 +3446,25 @@ struct AnalysisView {
     has_beat: bool,
 }
 
+/// Space left and right of the text in menu entries (egui's menus leave 2).
+const MENU_PAD: f32 = 8.0;
+
+/// Preset groups per column of the preset menu: neighbouring short lists (an artist with a song
+/// or two) share a column, so the menu keeps fitting into the window.
+fn preset_columns(sizes: &[usize]) -> Vec<std::ops::Range<usize>> {
+    const SHORT: usize = 3;
+    /// entries and headers, as many as the longest list has
+    const ROWS: usize = 13;
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, &n) in sizes.iter().enumerate() {
+        match out.last_mut() {
+            Some(c) if n <= SHORT && sizes[c.clone()].iter().all(|&k| k <= SHORT) && sizes[c.start..=i].iter().map(|k| k + 2).sum::<usize>() <= ROWS + 1 => c.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
 /// Index of the help section whose title starts with `title`.
 fn help_index(title: &str) -> Option<usize> {
     HELP.iter().position(|(t, _)| t.starts_with(title))
@@ -3588,6 +3612,7 @@ fn plugin_strip(ui: &mut Ui, r: Rect, i: usize, v: &SlotView, action: &mut Optio
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(170.0);
+            ui.spacing_mut().button_padding = vec2(MENU_PAD, 4.0);
             ui.label(RichText::new(&v.name).font(bold(14.0)).color(Color32::WHITE));
             if let Some(e) = &v.error {
                 ui.label(RichText::new(e).size(12.0).color(BAD));
@@ -4247,6 +4272,15 @@ mod tests {
         let mut s = LevelWatch::default();
         feed(&mut s, -90.0, 0.0, 10.0);
         assert!(s.warning().is_none());
+    }
+
+    #[test]
+    fn short_preset_lists_share_a_column() {
+        assert_eq!(preset_columns(&[9, 12, 7, 3, 1, 1]), [0..1, 1..2, 2..3, 3..6]);
+        // full: the next one starts a new column
+        assert_eq!(preset_columns(&[3, 3, 3]), [0..2, 2..3]);
+        assert_eq!(preset_columns(&[1, 9, 1]), [0..1, 1..2, 2..3]);
+        assert!(preset_columns(&[]).is_empty());
     }
 
     #[test]
