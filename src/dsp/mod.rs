@@ -18,7 +18,7 @@ pub mod tune;
 pub mod util;
 
 use crate::model::{AnalogType, DelayMode, SatType, Settings, Slope};
-use analyzer::{AnalysisSummary, Analyzer};
+use analyzer::{clean, AnalysisSummary, Analyzer, MAX_SAMPLE};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
 use fx::{FxParams, FxUnit, SongPos};
@@ -119,10 +119,11 @@ macro_rules! stage {
     }};
 }
 
-/// A sidechain sample pair the host may have filled with garbage (NaN/Inf) -> silence.
+/// A sidechain sample pair the host may have filled with garbage (NaN, inf, absurd values) ->
+/// silence.
 #[inline]
-fn clean_beat(beat: (f32, f32)) -> (f32, f32) {
-    if beat.0.is_finite() && beat.1.is_finite() {
+pub(crate) fn clean_beat(beat: (f32, f32)) -> (f32, f32) {
+    if beat.0.abs() <= MAX_SAMPLE && beat.1.abs() <= MAX_SAMPLE {
         beat
     } else {
         (0.0, 0.0)
@@ -574,9 +575,9 @@ impl VoxDsp {
 
     /// Stage 1: input gain, input/beat meters, analysis. Returns the mono vocal ("Pre" slots follow).
     pub fn stage_in(&mut self, l: f32, r: f32, beat: (f32, f32)) -> f32 {
-        // never let a broken host sample (NaN/Inf) into the filter states
-        let x = 0.5 * (l + r);
-        let x = if x.is_finite() { x } else { 0.0 };
+        // never let a broken host sample into the filter states: NaN and inf, but also what an
+        // unstable plugin sends on its way there (squared, that overflows in the envelopes)
+        let x = clean(0.5 * (l + r));
         let beat = clean_beat(beat);
         let vin = self.mic.process(x) * self.in_gain.next();
         self.mix.correlate(x, 0.5 * (beat.0 + beat.1));
@@ -1183,6 +1184,45 @@ mod tests {
         // a second stop does nothing
         dsp.analysis_stop();
         assert!(dsp.analysis_done.is_none());
+    }
+
+    /// An unstable plugin in front of VoxChain sends every finite value on its way to infinity.
+    /// Squared, those used to overflow into the envelopes: silence or NaN until the next stop.
+    #[test]
+    fn recovers_from_an_exploding_input() {
+        let (v, b) = material(48000.0, 6 * 48000);
+        let mut s = Settings::default();
+        s.gate.enabled = true;
+        s.gate.breath_db = 12.0;
+        s.tune.enabled = true;
+        s.deesser.enabled = true;
+        s.level.enabled = true;
+        s.level.beat_follow_pct = 100.0;
+        s.comp1.enabled = true;
+        s.comp2.enabled = true;
+        s.saturation.enabled = true;
+        s.tone.enabled = true;
+        (s.tone.air_db, s.tone.analog_pct) = (6.0, 50.0);
+        s.smooth.enabled = true;
+        s.stack.enabled = true;
+        s.doubler.enabled = true;
+        (s.fx1.enabled, s.fx1.kind) = (true, crate::model::FxType::Ott);
+        s.delay.enabled = true;
+        s.reverb.enabled = true;
+        for limiter in [true, false] {
+            s.limiter.enabled = limiter;
+            let clean = render(&s, &v, &b);
+            let (mut v2, mut b2) = (v.clone(), b.clone());
+            for i in 0..128 {
+                let x = 10f32.powf(i as f32 * 0.3) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                v2[48000 + i] = x;
+                b2[48000 + i] = x;
+            }
+            let out = render(&s, &v2, &b2);
+            assert!(out.iter().all(|o| o.0.is_finite() && o.1.is_finite()), "limiter {limiter}: NaN or inf in the output");
+            let end = |y: &[(f32, f32)]| rms_db(y[5 * 48000..].iter().map(|o| o.0 + o.1));
+            assert!((end(&out) - end(&clean)).abs() < 1.0, "limiter {limiter}: {:.1} dB afterwards, {:.1} dB without the explosion", end(&out), end(&clean));
+        }
     }
 
     #[test]

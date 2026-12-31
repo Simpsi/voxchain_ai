@@ -432,7 +432,7 @@ impl Plugin for VoxChain {
                     (v, v, (b, b))
                 };
                 // a broken host sample must not reach the meters, the spectrum or the analysis
-                sc.beat[k] = if b.0.is_finite() && b.1.is_finite() { b } else { (0.0, 0.0) };
+                sc.beat[k] = dsp::clean_beat(b);
                 sc.vin[k] = dsp.stage_in(l, r, sc.beat[k]);
             }
             sc.mono[..len].copy_from_slice(&sc.vin[..len]);

@@ -39,10 +39,10 @@ pub(crate) const BAND_CENTERS: [(f32, f32); 6] = [
 const SILENCE_DB: f32 = -100.0;
 /// What the level statistics report for digital silence.
 const FLOOR_DB: f32 = -120.0;
-/// Largest sample magnitude the analysers accept (+120 dBFS): keeps every sum finite.
-const MAX_SAMPLE: f32 = 1.0e6;
+/// Largest sample magnitude VoxChain accepts (+120 dBFS): keeps every sum finite.
+pub(super) const MAX_SAMPLE: f32 = 1.0e6;
 
-/// A sample as the analysers use it: NaN, inf and absurd values (a broken host or plugin) count
+/// A sample as the chain and the analysers use it: NaN, inf and absurd values (a broken host or plugin) count
 /// as silence instead of dominating or poisoning the statistics.
 #[inline]
 pub(super) fn clean(x: f32) -> f32 {
