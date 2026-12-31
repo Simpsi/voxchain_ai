@@ -371,11 +371,6 @@ impl Analyzer {
         }
     }
 
-    /// Progress 0..1 based on collected active audio.
-    pub fn progress(&self) -> f32 {
-        (self.total_n as f32 / self.sr / self.max_seconds).clamp(0.0, 1.0)
-    }
-
     /// Seconds since the analysis started.
     pub fn elapsed_seconds(&self) -> f32 {
         self.elapsed as f32 * self.block_len as f32 / self.sr

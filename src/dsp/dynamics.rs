@@ -78,16 +78,6 @@ impl Gate {
         self.breath.set_depth(breath_db);
     }
 
-    /// Current de-breath reduction in dB (<= 0); also part of `gain_reduction_db`.
-    pub fn breath_reduction_db(&self) -> f32 {
-        gain_to_db(self.breath.gain).min(0.0)
-    }
-
-    /// Whether the de-breath currently hears a breath.
-    pub fn breath_detected(&self) -> bool {
-        self.breath.breath
-    }
-
     pub fn reset(&mut self) {
         self.env = 0.0;
         self.gain = 1.0;

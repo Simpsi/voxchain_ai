@@ -342,10 +342,6 @@ impl Instance {
         self.active.load(Ordering::Acquire)
     }
 
-    pub fn is_processing(&self) -> bool {
-        self.processing.load(Ordering::Acquire)
-    }
-
     pub fn latency(&self) -> u32 {
         unsafe { self.processor.getLatencySamples() }
     }

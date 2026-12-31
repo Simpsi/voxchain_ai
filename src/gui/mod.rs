@@ -30,6 +30,7 @@ use self::rack::Module;
 use self::status::{Status, StatusKind};
 use self::widgets::tame_focus;
 use crate::ai::{AiJob, Config};
+#[cfg(feature = "test-hooks")]
 use crate::dsp::analyzer::AnalysisResult;
 use crate::host::scan;
 use crate::model::Settings;
@@ -120,53 +121,59 @@ pub struct VoxGui {
     level: LevelWatch,
 }
 
+#[cfg(feature = "test-hooks")]
+fn demo_analysis() -> AnalysisResult {
+    use crate::dsp::mix::{BeatResult, FitResult};
+    let mut a = AnalysisResult {
+        active_seconds: 24.0,
+        active_rms_db: -21.3,
+        loud_db: -15.2,
+        peak_db: -5.8,
+        noise_floor_db: -49.0,
+        bands_db: vec![-6.0, -1.0, -7.0, -14.0, -20.0, -29.0],
+        note_low: Some(50.0),
+        note_median: Some(57.0),
+        note_high: Some(64.0),
+        key: Some("A minor".into()),
+        key_root: Some(9),
+        key_minor: Some(true),
+        key_confidence: 0.55,
+        input_gain_db: 0.0,
+        vocal_present: true,
+        ..Default::default()
+    };
+    a.beat = Some(BeatResult {
+        active_seconds: 26.0,
+        rms_db: -13.8,
+        peak_db: -0.9,
+        crest_db: 12.9,
+        bands_db: vec![-3.1, -4.0, -9.5, -13.0, -15.5, -17.0, -18.5, -21.0, -27.0],
+        key: Some("A minor".into()),
+        key_root: Some(9),
+        key_minor: Some(true),
+        key_confidence: 0.81,
+        centroid_hz: 1850.0,
+    });
+    a.fit = Some(FitResult {
+        seconds: 22.0,
+        vocal_rms_db: -19.5,
+        beat_rms_db: -13.9,
+        vocal_bands_db: vec![-70.0, -48.0, -31.0, -27.0, -26.0, -29.0, -31.5, -36.0, -44.0],
+        beat_bands_db: vec![-17.0, -18.0, -23.5, -27.0, -29.5, -31.0, -32.5, -35.0, -41.0],
+        output_gain_db: 0.0,
+    });
+    a
+}
+
 /// A change of the configuration, applied on top of the file's current content.
 type CfgEdit = Box<dyn FnOnce(&mut Config)>;
 
 impl VoxGui {
     pub fn new(params: Arc<VoxParams>, shared: Arc<Shared>, job: AiJob, geom: Arc<WindowGeom>) -> Self {
-        // screenshot/demo helper: VOXCHAIN_DEMO=1 fills in an example analysis
-        if std::env::var("VOXCHAIN_DEMO").is_ok() {
-            use crate::dsp::mix::{BeatResult, FitResult};
-            let mut a = AnalysisResult {
-                active_seconds: 24.0,
-                active_rms_db: -21.3,
-                loud_db: -15.2,
-                peak_db: -5.8,
-                noise_floor_db: -49.0,
-                bands_db: vec![-6.0, -1.0, -7.0, -14.0, -20.0, -29.0],
-                note_low: Some(50.0),
-                note_median: Some(57.0),
-                note_high: Some(64.0),
-                key: Some("A minor".into()),
-                key_root: Some(9),
-                key_minor: Some(true),
-                key_confidence: 0.55,
-                input_gain_db: 0.0,
-                vocal_present: true,
-                ..Default::default()
-            };
-            a.beat = Some(BeatResult {
-                active_seconds: 26.0,
-                rms_db: -13.8,
-                peak_db: -0.9,
-                crest_db: 12.9,
-                bands_db: vec![-3.1, -4.0, -9.5, -13.0, -15.5, -17.0, -18.5, -21.0, -27.0],
-                key: Some("A minor".into()),
-                key_root: Some(9),
-                key_minor: Some(true),
-                key_confidence: 0.81,
-                centroid_hz: 1850.0,
-            });
-            a.fit = Some(FitResult {
-                seconds: 22.0,
-                vocal_rms_db: -19.5,
-                beat_rms_db: -13.9,
-                vocal_bands_db: vec![-70.0, -48.0, -31.0, -27.0, -26.0, -29.0, -31.5, -36.0, -44.0],
-                beat_bands_db: vec![-17.0, -18.0, -23.5, -27.0, -29.5, -31.0, -32.5, -35.0, -41.0],
-                output_gain_db: 0.0,
-            });
-            params.ai.write().analysis = Some(a);
+        // for screenshots: VOXCHAIN_DEMO=1 fills in an example analysis
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os("VOXCHAIN_DEMO").is_some() {
+            params.ai.write().analysis = Some(demo_analysis());
         }
         let mut gui = Self {
             params,

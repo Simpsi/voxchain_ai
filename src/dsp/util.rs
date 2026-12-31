@@ -277,11 +277,6 @@ impl EnvFollower {
         }
     }
 
-    pub fn set_times(&mut self, attack_ms: f32, release_ms: f32, sr: f32) {
-        self.att = tc_coeff(attack_ms, sr);
-        self.rel = tc_coeff(release_ms, sr);
-    }
-
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         let a = x.abs();

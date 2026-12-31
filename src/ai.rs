@@ -301,15 +301,6 @@ impl Config {
         self.api_key.trim().len() > 20
     }
 
-    /// The plugin list for AI requests, if the user enabled it and has one.
-    pub fn own_plugins_for_prompt(&self) -> Option<String> {
-        if self.use_my_plugins {
-            plugins::prompt_list(&self.my_plugins)
-        } else {
-            None
-        }
-    }
-
     pub fn masked_key(&self) -> String {
         // by characters: a pasted key may contain non-ASCII junk (byte slicing would panic)
         let k: Vec<char> = self.api_key.trim().chars().collect();

@@ -234,10 +234,6 @@ impl Module {
         out
     }
 
-    pub fn effect_classes(&self) -> Vec<ClassInfo> {
-        self.classes().into_iter().filter(|c| c.is_audio_effect()).collect()
-    }
-
     /// Creates an object of class `cid` and returns interface `I`.
     pub fn create<I: Interface>(&self, cid: &[u8; 16]) -> Option<ComPtr<I>> {
         let c = super::com::tuid(cid);
