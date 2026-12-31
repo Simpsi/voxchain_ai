@@ -287,6 +287,19 @@ impl Module {
     }
 }
 
+/// The windows over the module row and the bottom bar. One at a time, they share their place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Panel {
+    /// all settings of a module
+    Module(Module),
+    /// the Auto-Level settings
+    Level,
+    /// the mic profile
+    Mic,
+    /// tips from the last analysis
+    Tips,
+}
+
 /// One element of the module row.
 #[derive(Clone, Copy)]
 enum RackItem {
@@ -563,13 +576,7 @@ pub struct VoxGui {
     show_info: bool,
     /// the info window holds something the user has not opened yet
     info_new: bool,
-    /// module whose full settings are open
-    detail: Option<Module>,
-    /// the Auto-Level settings are open
-    show_level: bool,
-    show_mic: bool,
-    /// tips from the last analysis
-    show_tips: bool,
+    panel: Option<Panel>,
     /// since when the beat input has been silent while FL plays
     beat_silent_since: Option<Instant>,
     level: LevelWatch,
@@ -671,10 +678,7 @@ impl VoxGui {
             spectrum: SpectrumView::default(),
             show_info: false,
             info_new: false,
-            detail: None,
-            show_level: false,
-            show_mic: false,
-            show_tips: false,
+            panel: None,
             beat_silent_since: None,
             level: LevelWatch::default(),
         };
@@ -800,11 +804,16 @@ impl VoxGui {
 
     fn set_status(&mut self, text: impl Into<String>, kind: StatusKind) {
         self.status = Some(Status { text: text.into(), detail: None, kind, at: Instant::now() });
+        // an opened message was the old one
+        self.status_open = false;
     }
 
     /// A short status line with the whole explanation behind a click.
     fn set_status_more(&mut self, text: impl Into<String>, detail: impl Into<String>, kind: StatusKind) {
-        self.status = Some(Status { text: text.into(), detail: Some(detail.into()), kind, at: Instant::now() });
+        self.set_status(text, kind);
+        if let Some(s) = self.status.as_mut() {
+            s.detail = Some(detail.into());
+        }
     }
 
     /// "✔ „Name“ angewendet"; own plugins and AI details behind a click. With `warns` (ignored
@@ -1425,21 +1434,16 @@ impl VoxGui {
         let bottom = Rect::from_min_max(pos2(x0, s.top() + 506.0), pos2(x0 + w, (s.bottom() - 14.0).max(s.top() + 640.0)));
         self.bottom_bar(ui, &setter, bottom);
 
-        if self.detail.is_some() {
-            self.detail_window(&ctx, &setter);
+        match self.panel {
+            Some(Panel::Module(m)) => self.detail_window(&ctx, &setter, m),
+            Some(Panel::Level) => self.level_window(&ctx, &setter),
+            Some(Panel::Mic) => self.mic_window(&ctx, &setter),
+            Some(Panel::Tips) => self.tips_window(&ctx, &setter),
+            None => {}
         }
-        if self.detail != Some(Module::Tone) {
+        if self.panel != Some(Panel::Module(Module::Tone)) {
             // listening to Smooth ends with its window, however it was closed
             self.shared.sm_listen.store(false, Ordering::Relaxed);
-        }
-        if self.show_tips {
-            self.tips_window(&ctx, &setter);
-        }
-        if self.show_level {
-            self.level_window(&ctx, &setter);
-        }
-        if self.show_mic {
-            self.mic_window(&ctx, &setter);
         }
         if self.show_info {
             self.info_window(&ctx);
@@ -1990,7 +1994,7 @@ impl VoxGui {
         plastic(&painter, r, 12.0, base);
         let p = self.params.clone();
         let on = m.on_param(&p).value();
-        let open = self.detail == Some(m);
+        let open = self.panel == Some(Panel::Module(m));
 
         let head = Rect::from_min_size(r.min, vec2(r.width(), 48.0));
         let hr = ui
@@ -1998,10 +2002,7 @@ impl VoxGui {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Alle Einstellungen");
         if hr.clicked() {
-            self.detail = if open { None } else { Some(m) };
-            self.show_tips = false;
-            self.show_mic = false;
-            self.show_level = false;
+            self.toggle_panel(Panel::Module(m));
         }
         let name_col = if hr.hovered() || open {
             CANDY_LIGHT
@@ -2289,13 +2290,9 @@ impl VoxGui {
             .interact(lr, ui.scope_id().with("auto_level"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Auto-Level: hält die Stimme gleich laut, wie eine Hand am Fader.\nKlick: Einstellungen · Rechtsklick: an/aus");
-        led_text_pill(&painter, lr, lvl_on, base, resp.hovered() || self.show_level, &text);
+        led_text_pill(&painter, lr, lvl_on, base, resp.hovered() || self.panel == Some(Panel::Level), &text);
         if resp.clicked() {
-            self.show_level = !self.show_level;
-            if self.show_level {
-                self.detail = None;
-                self.show_mic = false;
-            }
+            self.toggle_panel(Panel::Level);
         }
         if resp.secondary_clicked() {
             setter.begin_set_parameter(&p.lvl_on);
@@ -2310,9 +2307,9 @@ impl VoxGui {
             .interact(mr, ui.scope_id().with("mic_profile"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Mikro-Profil: gleicht dein Mikro und deinen Raum aus, bevor die Chain anfängt.\nKlick: einmessen und einstellen");
-        led_text_pill(&painter, mr, p.mic_on.value(), base, resp.hovered() || self.show_mic, "Mikro");
+        led_text_pill(&painter, mr, p.mic_on.value(), base, resp.hovered() || self.panel == Some(Panel::Mic), "Mikro");
         if resp.clicked() {
-            self.open_mic(!self.show_mic);
+            self.toggle_panel(Panel::Mic);
         }
 
         let sh = self.shared.clone();
@@ -2406,7 +2403,9 @@ impl VoxGui {
                     self.shared.analysis_cmd.store(ANALYSIS_START, Ordering::Release);
                     self.analysis_started = Some(Instant::now());
                     self.status = None;
-                    self.show_tips = false;
+                    if self.panel == Some(Panel::Tips) {
+                        self.panel = None;
+                    }
                 }
                 if heard {
                     let n = self.tips().len();
@@ -2417,9 +2416,7 @@ impl VoxGui {
                         n => format!("{n} Tipps"),
                     };
                     if button_sized(ui, &label, kind, true, tips_w, 34.0).on_hover_text("Was an deiner Stimme auffällt und wie du es behebst, ohne KI").clicked() {
-                        self.show_tips = !self.show_tips;
-                        self.detail = None;
-                        self.show_mic = false;
+                        self.toggle_panel(Panel::Tips);
                     }
                 }
             });
@@ -2519,10 +2516,10 @@ impl VoxGui {
             self.set_status(format!("✔ {what}"), StatusKind::Ok);
         }
         if !open {
-            self.show_tips = false;
+            self.panel = None;
         }
         if open_mic {
-            self.open_mic(true);
+            self.toggle_panel(Panel::Mic);
         }
     }
 
@@ -2685,10 +2682,7 @@ impl VoxGui {
     // ----------------------------------------------------------------------------------- windows
 
     /// All settings of one module.
-    fn detail_window(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
-        let Some(m) = self.detail else {
-            return;
-        };
+    fn detail_window(&mut self, ctx: &egui::Context, setter: &ParamSetter, m: Module) {
         let mut open = true;
         let p = self.params.clone();
         let info = self.detail_info(m);
@@ -2730,7 +2724,7 @@ impl VoxGui {
                 }
             });
         if !open {
-            self.detail = None;
+            self.panel = None;
         }
     }
 
@@ -2773,18 +2767,16 @@ impl VoxGui {
                 });
             });
         if !open {
-            self.show_level = false;
+            self.panel = None;
         }
     }
 
-    fn open_mic(&mut self, open: bool) {
-        self.show_mic = open;
-        if open {
-            // another VoxChain may have saved one meanwhile
+    /// Opens a panel in place of the open one, or closes it.
+    fn toggle_panel(&mut self, p: Panel) {
+        self.panel = (self.panel != Some(p)).then_some(p);
+        if self.panel == Some(Panel::Mic) {
+            // another VoxChain may have saved a profile meanwhile
             self.config = Config::load();
-            self.show_level = false;
-            self.show_tips = false;
-            self.detail = None;
         }
     }
 
@@ -2918,7 +2910,7 @@ impl VoxGui {
             }
         }
         if !open {
-            self.show_mic = false;
+            self.panel = None;
         }
     }
 
@@ -2989,7 +2981,7 @@ impl VoxGui {
 
     /// Own plugins the current chain wants (FL mixer or VoxChain's slots).
     fn external_steps(&mut self, ui: &mut Ui, chain: &str, steps: &[ExternalStep]) {
-        ui.horizontal(|ui| {
+        row(ui, ROW_H, |ui| {
             ui.label(RichText::new("Deine Plugins").font(bold(14.0)).color(Color32::WHITE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, "Kopieren", Btn::Chip, true, 0.0).on_hover_text("Anleitung kopieren").clicked() && self.set_clipboard(external_text(chain, steps)) {
@@ -3011,13 +3003,15 @@ impl VoxGui {
                     Some(m) => format!("{} · statt {m}", st.plugin),
                     None => st.plugin.clone(),
                 };
-                ui.horizontal(|ui| {
+                let loadable = st.slot.is_internal() && !loaded.iter().any(|n| names_match(n, &st.plugin));
+                row(ui, if loadable { ROW_H } else { 0.0 }, |ui| {
                     ui.label(RichText::new(head).font(bold(13.0)).color(TEXT));
-                    if st.slot.is_internal()
-                        && !loaded.iter().any(|n| names_match(n, &st.plugin))
-                        && button(ui, "In Slot laden", Btn::Chip, true, 0.0).clicked()
-                    {
-                        load = Some(st.clone());
+                    if loadable {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, "In Slot laden", Btn::Chip, true, 0.0).clicked() {
+                                load = Some(st.clone());
+                            }
+                        });
                     }
                 });
                 if !st.settings.is_empty() {
@@ -3268,7 +3262,7 @@ impl VoxGui {
                         }
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.separator();
                 section(ui, "API-Key");
                 ui.label(
@@ -3279,7 +3273,7 @@ impl VoxGui {
                     })
                     .color(if self.config.has_key() { GOOD } else { WARN }),
                 );
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     if ui.button("Aus Zwischenablage einfügen").clicked() {
                         match self.clipboard_text() {
                             Some(t) if t.trim().starts_with("sk-ant-") => {
@@ -3298,7 +3292,7 @@ impl VoxGui {
                         note = Some(("API-Key gelöscht".into(), StatusKind::Info));
                     }
                 });
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("oder hier eintippen").desired_width(290.0));
                     if ui.button("Übernehmen").clicked() {
                         let key = self.key_input.trim().to_string();
@@ -3315,7 +3309,7 @@ impl VoxGui {
                     }
                 });
                 ui.hyperlink_to("API-Key erstellen (platform.claude.com)", "https://platform.claude.com/settings/keys");
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.separator();
 
                 section(ui, "Modell");
@@ -3326,7 +3320,7 @@ impl VoxGui {
                     }
                 }
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     ui.label("Denktiefe:");
                     for (v, l) in [("low", "schnell"), ("medium", "normal"), ("high", "gründlich")] {
                         if ui.selectable_label(self.config.effort == v, l).clicked() && self.config.effort != v {
@@ -3342,10 +3336,10 @@ impl VoxGui {
                 {
                     edits.push(Box::new(move |c: &mut Config| c.web_search = web));
                 }
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.separator();
                 section(ui, "Stimmprofil");
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     match &self.config.voice_profile {
                         Some(v) => {
                             let text = format!("Gespeichert am {}{}", v.date(), v.range().map(|r| format!(" · {r}")).unwrap_or_default());
@@ -3370,10 +3364,10 @@ impl VoxGui {
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.separator();
                 section(ui, "Fenstergröße");
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     for z in crate::ai::UI_ZOOMS {
                         let on = (self.config.ui_zoom - z).abs() < 0.001;
                         if ui.selectable_label(on, format!("{:.0} %", z * 100.0)).clicked() && !on {
@@ -3382,10 +3376,10 @@ impl VoxGui {
                         }
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.separator();
                 section(ui, "Meine Plugins");
-                ui.horizontal(|ui| {
+                row(ui, ROW_H, |ui| {
                     let mut on = self.config.use_my_plugins;
                     if ui.checkbox(&mut on, USE_MY_PLUGINS).changed() {
                         edits.push(Box::new(move |c: &mut Config| c.use_my_plugins = on));
@@ -3395,11 +3389,10 @@ impl VoxGui {
                         open_list = true;
                     }
                 });
-                // feedback here, the status line is hidden behind this window
-                if let Some((t, k)) = &self.settings_note {
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(t).size(12.5).color(k.color())).wrap());
-                }
+                // feedback here, the status line is hidden behind this window; its line is always
+                // there, so the window (centred) doesn't jump under the mouse
+                let (t, k) = self.settings_note.as_ref().map_or((" ", StatusKind::Info), |(t, k)| (t.as_str(), *k));
+                ui.add(egui::Label::new(RichText::new(t).size(12.5).color(k.color())).wrap());
             });
         if save_profile {
             let profile = self.params.ai.read().analysis.as_ref().and_then(VoiceProfile::from_analysis);
@@ -3948,6 +3941,15 @@ fn bool_cell(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, label: &str) -> e
 fn row_tag(ui: &mut Ui, text: &str) {
     let r = grid_cell(ui, 1);
     ui.painter().text(pos2(r.center().x, r.top() + DETAIL_KNOB * 0.5), Align2::CENTER_CENTER, text, bold(16.0), TEXT_FAINT);
+}
+
+/// Height of a row with buttons or text fields in the windows.
+const ROW_H: f32 = 30.0;
+
+/// A row with everything centred in it. (`ui.horizontal` starts at the height of the text; a
+/// taller button after it hangs down.)
+fn row<R>(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::left_to_right(Align::Center), add).inner
 }
 
 /// A live value on a small LCD (the sung note, the delay in ms, the gain ride).
