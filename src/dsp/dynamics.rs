@@ -5,7 +5,7 @@
 //! per sample; settings given before the first sample (or after `reset()`) apply at once.
 
 use super::biquad::{Biquad, Coeffs};
-use super::util::{db_to_gain, gain_to_db, tc_coeff};
+use super::util::{db_to_gain, gain_to_db, peak, tc_coeff};
 
 /// Moves `v` towards `t` (one-pole coefficient `c`), snapping when closer than `eps`.
 #[inline]
@@ -595,8 +595,9 @@ impl Compressor {
 /// 4x (2x from 88.2 kHz, none from 176.4 kHz) with a short windowed sinc. D/A converters and
 /// MP3/AAC encoders reproduce these peaks, a sample-peak limiter lets them pass.
 struct TruePeak {
-    /// interpolators for the points 1/n, 2/n .. between two samples
-    fir: Vec<[f32; TP_TAPS]>,
+    /// interpolators for the points 1/n, 2/n .. between two samples: per tap one value for each
+    /// (the unused ones are 0)
+    fir: [[f32; TP_POINTS]; TP_TAPS],
     /// largest possible interpolated value for samples within +-1
     bound: f32,
     /// last TP_TAPS samples per channel, stored twice so the FIR reads one straight slice
@@ -608,6 +609,8 @@ struct TruePeak {
 
 /// Length of the true-peak interpolators; they look TP_TAPS / 2 samples ahead.
 const TP_TAPS: usize = 16;
+/// Lanes for the points between two samples (at most three are used).
+const TP_POINTS: usize = 4;
 
 impl TruePeak {
     fn new(sr: f32) -> Self {
@@ -626,7 +629,7 @@ impl TruePeak {
             }
             sum
         };
-        let mut fir = Vec::new();
+        let mut fir = [[0.0; TP_POINTS]; TP_TAPS];
         let mut bound = 1.0f32;
         for p in 1..n {
             let at = (TP_TAPS / 2 - 1) as f64 + p as f64 / n as f64;
@@ -640,7 +643,7 @@ impl TruePeak {
             let dc: f64 = h.iter().sum();
             let h = h.map(|v| (v / dc) as f32);
             bound = bound.max(h.iter().map(|v| v.abs()).sum());
-            fir.push(h);
+            fir.iter_mut().zip(h).for_each(|(f, h)| f[p - 1] = h);
         }
         Self { fir, bound, hist: [[0.0; 2 * TP_TAPS]; 2], pos: 0, hot: 0 }
     }
@@ -650,16 +653,27 @@ impl TruePeak {
         self.hot = 0;
     }
 
-    /// Takes the next sample; returns the peak between two samples TP_TAPS / 2 back, or 0 while
-    /// nothing in the filter can reach `limit`.
     #[inline]
-    fn process(&mut self, l: f32, r: f32, limit: f32) -> f32 {
+    fn push(&mut self, l: f32, r: f32) {
         let p = self.pos;
         for (h, x) in self.hist.iter_mut().zip([l, r]) {
             h[p] = x;
             h[p + TP_TAPS] = x;
         }
         self.pos = (p + 1) % TP_TAPS;
+    }
+
+    /// Whether samples up to `peak` leave the detector at rest.
+    #[inline]
+    fn rests(&self, peak: f32, limit: f32) -> bool {
+        self.hot == 0 && peak * self.bound < limit
+    }
+
+    /// Takes the next sample; returns the peak between two samples TP_TAPS / 2 back, or 0 while
+    /// nothing in the filter can reach `limit`.
+    #[inline]
+    fn process(&mut self, l: f32, r: f32, limit: f32) -> f32 {
+        self.push(l, r);
         if l.abs().max(r.abs()) * self.bound >= limit {
             self.hot = TP_TAPS;
         } else if self.hot == 0 {
@@ -669,11 +683,11 @@ impl TruePeak {
         let mut peak = 0.0f32;
         for h in &self.hist {
             // oldest .. newest; the points lie between the two in the middle
-            let x = &h[self.pos..self.pos + TP_TAPS];
-            for f in &self.fir {
-                let y: f32 = x.iter().zip(f).map(|(a, b)| a * b).sum();
-                peak = peak.max(y.abs());
+            let mut y = [0.0f32; TP_POINTS];
+            for (x, f) in h[self.pos..self.pos + TP_TAPS].iter().zip(&self.fir) {
+                y.iter_mut().zip(f).for_each(|(y, f)| *y += x * f);
             }
+            peak = y.iter().fold(peak, |p, y| p.max(y.abs()));
         }
         peak
     }
@@ -702,6 +716,8 @@ pub struct Limiter {
     boxb: Vec<f32>,
     box_pos: usize,
     box_sum: f64,
+    /// how many samples in a row needed no reduction (from `boxb.len()` on the limiter rests)
+    rest: usize,
     /// released gain, natural log (<= 0)
     lg_rel: f32,
     rel: f32,
@@ -738,6 +754,7 @@ impl Limiter {
             boxb: vec![1.0; smooth],
             box_pos: 0,
             box_sum: smooth as f64,
+            rest: smooth,
             lg_rel: 0.0,
             rel: tc_coeff(60.0, sr),
             ceiling: db_to_gain(-1.0),
@@ -780,6 +797,7 @@ impl Limiter {
         self.dg.iter_mut().for_each(|x| *x = d);
         self.boxb.iter_mut().for_each(|x| *x = 1.0);
         self.box_sum = self.boxb.len() as f64;
+        self.rest = self.boxb.len();
         self.tp.reset();
         self.q_len = 0;
         self.lg_rel = 0.0;
@@ -845,6 +863,7 @@ impl Limiter {
             self.lg_rel = 0.0;
         }
         let g_rel = if self.lg_rel == 0.0 { 1.0 } else { self.lg_rel.exp() };
+        self.rest = if g_rel == 1.0 { self.rest.saturating_add(1) } else { 0 };
         self.box_sum += (g_rel - self.boxb[self.box_pos]) as f64;
         self.boxb[self.box_pos] = g_rel;
         self.box_pos = (self.box_pos + 1) % self.boxb.len();
@@ -876,8 +895,60 @@ impl Limiter {
 
     /// A block, in place.
     pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
+        if self.rests(l, r) {
+            self.pass(l, r);
+            return;
+        }
         for (l, r) in l.iter_mut().zip(r) {
             (*l, *r) = self.process(*l, *r);
+        }
+    }
+
+    /// Whether nothing happens in this block: no reduction left, none coming up, nothing gliding.
+    fn rests(&self, l: &[f32], r: &[f32]) -> bool {
+        let still = self.drive == self.drive_t && self.ceiling == self.ceiling_t && self.amt == if self.enabled { 1.0 } else { 0.0 };
+        if !still || self.rest < self.boxb.len() {
+            return false;
+        }
+        if !self.enabled {
+            return self.tp.hot == 0;
+        }
+        let p = peak(peak(0.0, l), r);
+        self.tp.rests(p, self.ceiling / self.drive) && p * self.drive <= self.ceiling
+    }
+
+    /// What `process` comes down to while the limiter rests: the look-ahead delay with the drive.
+    fn pass(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len();
+        self.fresh = false;
+        let newest = n.saturating_sub(TP_TAPS);
+        l[newest..].iter().zip(&r[newest..]).for_each(|(&l, &r)| self.tp.push(l, r));
+        // `n` samples without reduction leave one entry in the sliding minimum
+        self.n += n as u64;
+        self.q_idx[self.q_head] = self.n - 1;
+        self.q_val[self.q_head] = 0.0;
+        self.q_len = 1;
+        self.box_pos = (self.box_pos + n) % self.boxb.len();
+        let g = (self.box_sum / self.boxb.len() as f64) as f32;
+        self.last_gain = 1.0 + (g - 1.0) * self.amt;
+        let c = self.ceiling;
+        let mut done = 0;
+        while done < n {
+            let (at, len) = (self.dpos, (n - done).min(self.la - self.dpos));
+            let (dl, dr, dg) = (&mut self.dl[at..at + len], &mut self.dr[at..at + len], &mut self.dg[at..at + len]);
+            let (l, r) = (&mut l[done..done + len], &mut r[done..done + len]);
+            l.swap_with_slice(dl);
+            r.swap_with_slice(dr);
+            if self.enabled {
+                for ((l, r), &d) in l.iter_mut().zip(r).zip(dg.iter()) {
+                    let gd = g * d;
+                    *l = (*l * gd).clamp(-c, c);
+                    *r = (*r * gd).clamp(-c, c);
+                }
+            }
+            dg.fill(self.drive);
+            self.dpos = (at + len) % self.la;
+            done += len;
         }
     }
 
