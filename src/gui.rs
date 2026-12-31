@@ -52,7 +52,7 @@ const HELP: &[(&str, &[&str])] = &[
         &[
             "Jedes Modul zeigt seine drei wichtigsten Regler. Ein Klick auf den Modulnamen öffnet alle Einstellungen.",
             "Knöpfe: ziehen zum Drehen, Shift = fein, Doppelklick = Standardwert, Mausrad geht auch. Der Wert erscheint, solange du den Knopf berührst.",
-            "Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten per Klick oder Mausrad weiter.",
+            "Knöpfe mit Stufen (Sättigung „Modus“, Delay „Time“) schalten per Klick oder Mausrad weiter. Esc schließt das oberste Fenster.",
             "Die orange LED unten im Modul schaltet es an und aus.",
             "Gelber Punkt unter „In“: Die Stimme kommt zu leise oder zu laut an. Ein Klick stellt den Input auf ca. −18 dBFS.",
             "A/B: zwei Versionen vergleichen. Beim ersten Klick auf B startet B als Kopie von A, Rechtsklick kopiert die aktive Version auf die andere Seite. Beide werden mit dem Projekt gespeichert.",
@@ -108,7 +108,7 @@ const HELP: &[(&str, &[&str])] = &[
         "Presets",
         &[
             "Ad-libs haben eine eigene Gruppe: VoxChain auf die Ad-lib-Spur legen und dort eins davon wählen.",
-            "Werks-Presets sind nach Sound benannt. Die Artist-Presets (Lucy Bedroque, che, Pz') sind eigene Annäherungen, keine Original-Settings.",
+            "Werks-Presets sind nach Sound benannt. Die Artist-Presets sind eigene Annäherungen, keine Original-Settings.",
             "Eigene Presets: Preset-Display › „+ Aktuelle speichern…“. Mit „Plugin-Slots mitspeichern“ kommen deine geladenen VST3s samt Einstellungen mit (🔌). ✖ zweimal klicken = Löschen.",
             "Die Dateien liegen in %APPDATA%\\VoxChain\\Presets. Ihr Inhalt lässt sich auch mit „Antwort einfügen“ als Chain laden.",
         ],
@@ -1281,7 +1281,6 @@ impl VoxGui {
     }
 }
 
-/// "Zurück zu „Knot Me“" (undo).
 /// `s` with REC as in `now`. REC is a monitoring mode for recording (14 instead of 46 ms
 /// latency), not a sound setting: if a preset, AI chain, A/B switch, undo/redo or user preset
 /// switched it, the latency would change mid-recording and FL would restart the plugin.
@@ -1296,6 +1295,7 @@ fn same_sound(a: &Settings, b: &Settings) -> bool {
     keep_rec(a, b) == *b
 }
 
+/// "Zurück zu „Knot Me“" (undo).
 fn undo_text(name: &str) -> String {
     if name.trim().is_empty() {
         "Zurück zum vorigen Stand".to_string()
@@ -1331,12 +1331,9 @@ fn key_label(root: usize, minor: bool) -> String {
     format!("{}-{}", NOTE_NAMES[root % 12], if minor { "Moll" } else { "Dur" })
 }
 
-/// "A-Moll", "C-Dur"; other scales as on the Tune module ("A harm. Moll").
+/// "A-Moll", "C-Dur", "A harm. Moll": the same name as on the Tune module.
 fn key_text(root: usize, scale: Scale) -> String {
-    match scale {
-        Scale::Major | Scale::Minor => key_label(root, scale == Scale::Minor),
-        s => tune_tag(Key::from_index(root % 12), s),
-    }
+    tune_tag(Key::from_index(root % 12), scale)
 }
 
 /// Root to set in Tune so that the voice lands in `beat` after Pitch.
@@ -3969,12 +3966,12 @@ fn fx_labels(k: FxType) -> (&'static str, &'static str, &'static str) {
         FxType::Wobble => ("Die Tonhöhe eiert im Takt, wie eine alte Kassette.", "Stärke", "Stereo"),
         FxType::AutoPan => ("Die Stimme wandert im Takt zwischen links und rechts.", "Stärke", "Härte"),
         FxType::Tremolo => ("Hackt die Lautstärke im Takt (hart = Trance-Gate).", "Stärke", "Härte"),
-        FxType::Stutter => ("Wiederholt kurze Stücke im Takt. Zerhackt Wörter, darum am besten nur für einzelne Stellen automatisieren.", "Anzahl", "Ausklang"),
+        FxType::Stutter => ("Wiederholt kurze Stücke im Takt. Am besten nur für einzelne Wörter automatisieren.", "Anzahl", "Ausklang"),
         FxType::Sweep => ("Ein Filter geht im Takt zu und wieder auf.", "Stärke", "Resonanz"),
         FxType::Phone => ("Klingt wie durchs Telefon oder Radio.", "Stärke", "Dreck"),
         FxType::Robot => ("Metallische Maschinenstimme.", "Stärke", "Tonhöhe"),
         FxType::Ott => ("Zieht Leises hoch und drückt Lautes runter: dicht, hell und nah.", "Stärke", "Helligkeit"),
-        FxType::TapeStop => ("Bremst die Stimme bis zum Stillstand, danach ist sie stumm, bis du ausschaltest. Nur zum Automatisieren.", "Tiefe", "Kurve"),
+        FxType::TapeStop => ("Bremst die Stimme bis zum Stillstand, dann stumm bis zum Ausschalten. Zum Automatisieren.", "Tiefe", "Kurve"),
     }
 }
 
@@ -4159,8 +4156,7 @@ fn split_name(name: &str) -> (String, Option<String>) {
 fn tune_tag(key: Key, scale: Scale) -> String {
     let s = match scale {
         Scale::Chromatic => return "Chromatisch".into(),
-        Scale::Major => "Dur",
-        Scale::Minor => "Moll",
+        Scale::Major | Scale::Minor => return key_label(key.index(), scale == Scale::Minor),
         Scale::HarmonicMinor => "harm. Moll",
         Scale::MajorPentatonic => "Dur pent.",
         Scale::MinorPentatonic => "Moll pent.",
