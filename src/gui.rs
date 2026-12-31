@@ -2692,14 +2692,17 @@ impl VoxGui {
         let mut open = true;
         let p = self.params.clone();
         let info = self.detail_info(m);
+        // 2 more than needed, so rounding never wraps a row
+        let w = cols(detail_cols(m)) + 2.0;
         egui::Window::new(m.title())
             .id(egui::Id::unique(("module_detail", m as u8)))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 176.0))
+            .default_width(w)
             .show(ctx, |ui| {
-                ui.set_width(detail_width(m));
+                ui.set_width(w);
                 let on = m.on_param(&p).value();
                 if m == Module::Fx {
                     fx_section(ui, setter, &p);
@@ -2710,13 +2713,13 @@ impl VoxGui {
                     ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
                     if let Some(info) = &info {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!(" {info} ")).font(lcd_font(19.0)).color(LCD_INK).background_color(LCD));
+                            lcd_value(ui, info);
                         });
                     }
                 });
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
+                    ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
                     detail_controls(ui, setter, &p, m, on);
                 });
                 if m == Module::Double {
@@ -2737,6 +2740,7 @@ impl VoxGui {
         let p = self.params.clone();
         let ride = self.shared.lvl_ride.load(Ordering::Relaxed);
         let s = ctx.content_rect();
+        let w = cols(4) + 2.0;
         egui::Window::new("Auto-Level")
             .id(egui::Id::unique("auto_level"))
             .open(&mut open)
@@ -2744,26 +2748,27 @@ impl VoxGui {
             .resizable(false)
             // bottom edge just above the bottom bar (it starts 506 below the top)
             .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -(s.height() - 500.0).max(0.0)))
+            .default_width(w)
             .show(ctx, |ui| {
-                ui.set_width(LEVEL_W);
+                ui.set_width(w);
                 let on = p.lvl_on.value();
                 ui.horizontal(|ui| {
                     switch(ui, setter, &p.lvl_on, vec2(34.0, 22.0));
                     ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
                     if on {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!(" {} dB ", db_text(ride))).font(lcd_font(19.0)).color(LCD_INK).background_color(LCD))
+                            lcd_value(ui, &format!("{} dB", db_text(ride)))
                                 .on_hover_text("So weit hebt Auto-Level die Stimme gerade an (+) oder senkt sie ab (−).");
                         });
                     }
                 });
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
-                    knob(ui, setter, &p.lvl_target, "Ziel", on, 46.0, KnobLabel::Always).on_hover_text("Auf diese Lautstärke (RMS) wird die Stimme gefahren. −18 dB passt meist.");
-                    knob(ui, setter, &p.lvl_range, "Bereich", on, 46.0, KnobLabel::Always).on_hover_text("So weit darf Auto-Level höchstens anheben oder absenken.");
+                    ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
+                    knob(ui, setter, &p.lvl_target, "Ziel", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Auf diese Lautstärke (RMS) wird die Stimme gefahren. −18 dB passt meist.");
+                    knob(ui, setter, &p.lvl_range, "Bereich", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("So weit darf Auto-Level höchstens anheben oder absenken.");
                     bool_cell(ui, setter, &p.lvl_fast, "Schnell").on_hover_text("Reagiert schneller (20 statt 6 dB/s), für sehr wechselhafte Takes.");
-                    knob(ui, setter, &p.lvl_beat, "Folgt Beat", on, 46.0, KnobLabel::Always)
+                    knob(ui, setter, &p.lvl_beat, "Folgt Beat", on, DETAIL_KNOB, KnobLabel::Always)
                         .on_hover_text("Folgt dem Beat: Wird der Beat lauter (Hook, Drop), geht die Stimme mit.");
                 });
             });
@@ -3626,7 +3631,7 @@ fn plugin_strip(ui: &mut Ui, r: Rect, i: usize, v: &SlotView, action: &mut Optio
 fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, on: bool) {
     macro_rules! kn {
         ($param:expr, $label:expr) => {
-            knob(ui, setter, &$param, $label, on, 46.0, KnobLabel::Always);
+            knob(ui, setter, &$param, $label, on, DETAIL_KNOB, KnobLabel::Always);
         };
     }
     match m {
@@ -3636,20 +3641,20 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.gate_attack, "Attack");
             kn!(p.gate_hold, "Hold");
             kn!(p.gate_release, "Release");
-            knob(ui, setter, &p.gate_breath, "De-Breath", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.gate_breath, "De-Breath", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Macht Atmer zwischen den Phrasen leiser (bis 24 dB). 0 = aus.");
         }
         Module::Tune => {
-            enum_select(ui, setter, &p.tune_key, "Tonart", 64.0, None);
-            enum_select(ui, setter, &p.tune_scale, "Skala", 128.0, Some(&SCALE_NAMES));
-            knob_with(ui, setter, &p.tune_ref, "Stimmton", on, 46.0, KnobLabel::Always, Some(&cents_text))
+            enum_select(ui, setter, &p.tune_key, "Tonart");
+            enum_select(ui, setter, &p.tune_scale, "Skala");
+            knob_with(ui, setter, &p.tune_ref, "Stimmton", on, DETAIL_KNOB, KnobLabel::Always, Some(&cents_text))
                 .on_hover_text("Stimmung in Cent gegenüber A = 440 Hz, für Beats, die etwas höher oder tiefer gestimmt sind. Klick auf „Tonart“ in der Analyse setzt ihn.");
             kn!(p.tune_speed, "Speed");
             kn!(p.tune_amount, "Amount");
             ui.end_row();
-            knob(ui, setter, &p.tune_humanize, "Humanize", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.tune_humanize, "Humanize", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Gehaltene Töne werden langsamer korrigiert und behalten ihr Vibrato. Kurze Töne snappen weiter mit Speed.");
-            knob(ui, setter, &p.tune_flex, "Flex", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.tune_flex, "Flex", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Korrigiert nur, wenn die Stimme nah am Ton ist: Slides, Scoops und Bends bleiben natürlich.");
             kn!(p.tune_pitch, "Pitch");
             kn!(p.tune_formant, "Formant");
@@ -3658,11 +3663,11 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
         }
         Module::Eq => {
             kn!(p.hpf, "Low Cut");
-            enum_select(ui, setter, &p.hpf_slope, "Flanke", 104.0, None);
+            enum_select(ui, setter, &p.hpf_slope, "Flanke");
             kn!(p.lpf, "High Cut");
-            knob(ui, setter, &p.eq_analog, "Analog", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.eq_analog, "Analog", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Gibt angehobenen Bändern Obertöne wie ein analoger EQ. Absenkungen bleiben sauber.");
-            enum_select(ui, setter, &p.eq_analog_type, "Klang", 88.0, None);
+            enum_select(ui, setter, &p.eq_analog_type, "Klang");
             ui.end_row();
             kn!(p.mud_freq, "Mud Freq");
             kn!(p.mud_gain, "Mud");
@@ -3695,15 +3700,15 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.c2_mix, "Mix");
         }
         Module::Sat => {
-            enum_select(ui, setter, &p.sat_mode, "Modus", 104.0, None);
+            enum_select(ui, setter, &p.sat_mode, "Modus");
             kn!(p.sat_drive, "Drive");
             kn!(p.sat_mix, "Mix");
-            knob_with(ui, setter, &p.sat_tone, "Ton", on, 46.0, KnobLabel::Always, Some(&tone_text))
+            knob_with(ui, setter, &p.sat_tone, "Ton", on, DETAIL_KNOB, KnobLabel::Always, Some(&tone_text))
                 .on_hover_text("Rundet die Höhen nach der Sättigung ab. Ganz rechts = aus.");
             // only the bit crusher uses these
             let crush = on && p.sat_mode.value() == SatType::Bitcrush;
-            knob_with(ui, setter, &p.sat_bits, "Bits", crush, 46.0, KnobLabel::Always, Some(&bits_text)).on_hover_text("Nur bei Bitcrush: weniger Bits = mehr Rauschen und Krümel.");
-            knob(ui, setter, &p.sat_rate, "Rate", crush, 46.0, KnobLabel::Always).on_hover_text("Nur bei Bitcrush: tiefere Rate = mehr Lo-Fi-Klirren.");
+            knob_with(ui, setter, &p.sat_bits, "Bits", crush, DETAIL_KNOB, KnobLabel::Always, Some(&bits_text)).on_hover_text("Nur bei Bitcrush: weniger Bits = mehr Rauschen und Krümel.");
+            knob(ui, setter, &p.sat_rate, "Rate", crush, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Nur bei Bitcrush: tiefere Rate = mehr Lo-Fi-Klirren.");
         }
         Module::Tone => {
             kn!(p.low_freq, "Low Freq");
@@ -3713,9 +3718,9 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.pres_q, "Pres Q");
             kn!(p.air_freq, "Air Freq");
             kn!(p.air_gain, "Air");
-            knob(ui, setter, &p.tone_analog, "Analog", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.tone_analog, "Analog", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Gibt Anhebungen Obertöne wie ein analoger EQ: Low = Wärme, Präsenz = Biss, Air = Glanz. Absenkungen bleiben sauber.");
-            enum_select(ui, setter, &p.tone_analog_type, "Klang", 88.0, None);
+            enum_select(ui, setter, &p.tone_analog_type, "Klang");
         }
         Module::Double => {
             kn!(p.dbl_amount, "Amount");
@@ -3726,8 +3731,8 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
         // its two rows come from `fx_section`
         Module::Fx => {}
         Module::Delay => {
-            enum_select(ui, setter, &p.dly_sync, "Sync", 112.0, None);
-            enum_select(ui, setter, &p.dly_mode, "Modus", 104.0, None);
+            enum_select(ui, setter, &p.dly_sync, "Sync");
+            enum_select(ui, setter, &p.dly_mode, "Modus");
             kn!(p.dly_time, "Time (frei)");
             kn!(p.dly_feedback, "Feedback");
             kn!(p.dly_mix, "Mix");
@@ -3736,9 +3741,9 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.dly_hpf, "Low Cut");
             kn!(p.dly_lpf, "High Cut");
             kn!(p.dly_duck, "Ducking");
-            knob(ui, setter, &p.dly_throw, "Throw", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.dly_throw, "Throw", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Am Ende jeder Phrase kommen die Echos frei und hallen länger nach. 0 % = aus.");
-            knob_with(ui, setter, &p.dly_throw_beats, "Throw-Länge", on, 46.0, KnobLabel::Always, Some(&beats_text))
+            knob_with(ui, setter, &p.dly_throw_beats, "Throw-Länge", on, DETAIL_KNOB, KnobLabel::Always, Some(&beats_text))
                 .on_hover_text("Wie lange ein Throw am Phrasenende dauert. Gilt auch für den Throw im Hall.");
             bool_cell(ui, setter, &p.dly_throw_now, "Throw jetzt")
                 .on_hover_text("Nur was du singst, solange das an ist, fliegt ins Echo – auch wenn das Delay aus ist. Zum Automatisieren: einmal klicken, dann in FL Tools › Last tweaked › Create automation clip.");
@@ -3753,7 +3758,7 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
             kn!(p.rev_width, "Width");
             kn!(p.rev_duck, "Ducking");
             kn!(p.rev_mix, "Mix");
-            knob(ui, setter, &p.rev_throw, "Throw", on, 46.0, KnobLabel::Always)
+            knob(ui, setter, &p.rev_throw, "Throw", on, DETAIL_KNOB, KnobLabel::Always)
                 .on_hover_text("Am Ende jeder Phrase wird der Hall frei und länger. Die Länge kommt vom Delay (Throw-Länge).");
         }
         Module::Limiter => {
@@ -3764,68 +3769,86 @@ fn detail_controls(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, m: Module, 
     }
 }
 
-/// Width of the settings window: the widest row of `detail_controls`.
-fn detail_width(m: Module) -> f32 {
-    // knob cells are 72 wide, 4 apart
-    let row = |knobs: f32, extra: &[f32]| knobs * 72.0 + extra.iter().sum::<f32>() + (knobs + extra.len() as f32 - 1.0) * 4.0;
-    let w = match m {
-        Module::Gate => row(6.0, &[]),
-        Module::Tune => row(3.0, &[64.0, 128.0]),
-        Module::Eq => row(6.0, &[]),
-        Module::DeEss => row(3.0, &[76.0]),
-        Module::Limiter => row(3.0, &[]),
-        Module::Fet | Module::Opto => row(6.0, &[]),
-        Module::Sat => row(5.0, &[104.0]),
-        Module::Tone => row(8.0, &[88.0]),
-        // the Stack's "In Tonart" row
-        Module::Double => row(3.0, &[76.0]),
-        Module::Fx => row(3.0, &[46.0, FX_TYPE_W, FX_RATE_W]),
-        Module::Delay => row(3.0, &[112.0, 104.0, 76.0]),
-        Module::Hall => row(5.0, &[]),
-    };
-    w.max(260.0) + 2.0
+/// Width of `n` cells of the settings windows (a knob is one cell, a dropdown two), 4 apart.
+fn cols(n: usize) -> f32 {
+    n as f32 * (CELL_W + CELL_GAP) - CELL_GAP
 }
 
-/// Width of the Auto-Level window: three knobs and the "Schnell" pill.
-const LEVEL_W: f32 = 3.0 * 72.0 + 76.0 + 3.0 * 4.0 + 2.0;
+/// Cells in the widest row of `detail_controls`.
+fn detail_cols(m: Module) -> usize {
+    match m {
+        Module::DeEss | Module::Double => 4,
+        Module::Gate | Module::Tune | Module::Fet | Module::Opto => 6,
+        Module::Eq | Module::Sat => 7,
+        Module::Fx | Module::Delay => 8,
+        Module::Tone => 10,
+        Module::Hall => 5,
+        Module::Limiter => 3,
+    }
+}
 
-/// Height of a knob cell with KnobLabel::Always at d = 46, so selects line up with knobs.
-const DETAIL_CELL_H: f32 = 46.0 + 5.0 + 31.0;
+/// Knobs in the settings windows.
+const DETAIL_KNOB: f32 = 46.0;
+const CELL_W: f32 = DETAIL_KNOB + 26.0;
+const CELL_GAP: f32 = 4.0;
+/// Height of a knob cell with KnobLabel::Always, so everything else lines up with the knobs.
+const DETAIL_CELL_H: f32 = DETAIL_KNOB + 5.0 + 31.0;
 
-const SCALE_NAMES: [&str; 6] = ["Chromatisch", "Dur", "Moll", "Harmonisch Moll", "Dur pentatonisch", "Moll pentatonisch"];
+/// An empty cell of the settings grid, `n` columns wide.
+fn grid_cell(ui: &mut Ui, n: usize) -> Rect {
+    ui.allocate_exact_size(vec2(cols(n), DETAIL_CELL_H), Sense::hover()).0
+}
 
-/// Dropdown for an enum parameter, in a cell as tall as a knob.
-fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter, p: &EnumParam<T>, label: &str, w: f32, names: Option<&[&str]>) -> Option<T> {
+/// A control of the given size where a knob would sit in `cell`.
+fn cell_control<R>(ui: &mut Ui, cell: Rect, size: egui::Vec2, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let at = Rect::from_center_size(pos2(cell.center().x, cell.top() + DETAIL_KNOB * 0.5), size);
+    // a child, not a scope: the cell is allocated already
+    add(&mut ui.new_child(UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Center))))
+}
+
+/// The name of a cell, on one line with the names of the knobs.
+fn cell_label(ui: &Ui, cell: Rect, text: &str, font: egui::FontId, color: Color32) {
+    ui.painter().text(pos2(cell.center().x, cell.top() + DETAIL_KNOB + KNOB_NAME_DY), Align2::CENTER_CENTER, text, font, color);
+}
+
+/// Dropdown for an enum parameter. The key ("C#") takes one cell, everything else two.
+fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &ParamSetter, p: &EnumParam<T>, label: &str) -> Option<T> {
     let variants = T::variants();
-    let name = |i: usize| names.and_then(|n| n.get(i).copied()).unwrap_or(variants[i]);
     let cur = p.value().to_index();
-    ui.allocate_ui_with_layout(vec2(w, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
-        ui.set_min_size(vec2(w, DETAIL_CELL_H));
-        ui.add_space(10.0);
-        let mut sel = cur;
+    let mut sel = cur;
+    let cell = grid_cell(ui, select_cols(variants));
+    let w = cell.width() - 2.0;
+    let h = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    cell_control(ui, cell, vec2(w, h), |ui| {
         egui::ComboBox::from_id_salt(("enum", label, p.name()))
             .height(440.0)
-            .selected_text(name(cur))
-            .width(w - 6.0)
+            .selected_text(variants[cur])
+            .width(w)
+            .truncate()
             .show_ui(ui, |ui| {
-                for i in 0..variants.len() {
-                    ui.selectable_value(&mut sel, i, name(i));
+                for (i, name) in variants.iter().enumerate() {
+                    ui.selectable_value(&mut sel, i, *name);
                 }
             });
-        ui.add_space(4.0);
-        ui.label(RichText::new(label).font(body(12.0)).color(TEXT_DIM));
-        if sel != cur {
-            setter.begin_set_parameter(p);
-            setter.set_parameter(p, T::from_index(sel));
-            setter.end_set_parameter(p);
-        }
-        (sel != cur).then(|| T::from_index(sel))
-    })
-    .inner
+    });
+    cell_label(ui, cell, label, body(12.0), TEXT_DIM);
+    if sel == cur {
+        return None;
+    }
+    setter.begin_set_parameter(p);
+    setter.set_parameter(p, T::from_index(sel));
+    setter.end_set_parameter(p);
+    Some(T::from_index(sel))
 }
 
-const FX_TYPE_W: f32 = 116.0;
-const FX_RATE_W: f32 = 100.0;
+/// Cells of a dropdown with these entries.
+fn select_cols(variants: &[&str]) -> usize {
+    if variants.iter().all(|v| v.len() <= 2) {
+        1
+    } else {
+        2
+    }
+}
 
 /// The EQ of the mic profile on a small display, 40 Hz to 18 kHz, ±8 dB.
 fn mic_curve(ui: &mut Ui, m: &MicCurve) {
@@ -3882,15 +3905,12 @@ fn fx_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
             ui.separator();
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-            ui.allocate_ui_with_layout(vec2(46.0, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
-                ui.set_min_size(vec2(46.0, DETAIL_CELL_H));
-                ui.add_space(12.0);
-                switch(ui, setter, on_p, vec2(34.0, 22.0));
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("FX {n}")).font(bold(12.0)).color(if on { TEXT } else { TEXT_DIM }));
-            });
-            if let Some(k) = enum_select(ui, setter, kind_p, "Effekt", FX_TYPE_W, None) {
+            ui.spacing_mut().item_spacing = vec2(CELL_GAP, 0.0);
+            let cell = grid_cell(ui, 1);
+            let size = vec2(34.0, 22.0);
+            cell_control(ui, cell, size, |ui| switch(ui, setter, on_p, size));
+            cell_label(ui, cell, &format!("FX {n}"), bold(12.0), if on { TEXT } else { TEXT_DIM });
+            if let Some(k) = enum_select(ui, setter, kind_p, "Effekt") {
                 // a picked effect starts at values that suit it
                 let s = k.start();
                 setter.begin_set_parameter(rate_p);
@@ -3903,11 +3923,11 @@ fn fx_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
                 }
             }
             ui.add_enabled_ui(kind.uses_rate(), |ui| {
-                enum_select(ui, setter, rate_p, "Tempo", FX_RATE_W, None);
+                enum_select(ui, setter, rate_p, "Tempo");
             });
-            knob(ui, setter, amount_p, amount, on, 46.0, KnobLabel::Always);
-            knob(ui, setter, color_p, color, on, 46.0, KnobLabel::Always);
-            knob(ui, setter, mix_p, "Mix", on, 46.0, KnobLabel::Always);
+            knob(ui, setter, amount_p, amount, on, DETAIL_KNOB, KnobLabel::Always);
+            knob(ui, setter, color_p, color, on, DETAIL_KNOB, KnobLabel::Always);
+            knob(ui, setter, mix_p, "Mix", on, DETAIL_KNOB, KnobLabel::Always);
         });
         ui.label(RichText::new(what).font(body(12.0)).color(TEXT_DIM));
     }
@@ -3915,23 +3935,28 @@ fn fx_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
 
 const FX2_TIP: &str = "Zweiter Effekt, läuft nach dem ersten.";
 
-/// On/off LED pill with a label, in a cell as tall as a knob. Returns the pill (for a tooltip).
+/// On/off LED pill with a label. Returns the pill (for a tooltip).
 fn bool_cell(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, label: &str) -> egui::Response {
-    ui.allocate_ui_with_layout(vec2(76.0, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
-        ui.set_min_size(vec2(76.0, DETAIL_CELL_H));
-        ui.add_space(14.0);
-        let r = switch(ui, setter, p, vec2(40.0, 24.0));
-        ui.add_space(8.0);
-        ui.label(RichText::new(label).font(body(12.0)).color(TEXT_DIM));
-        r
-    })
-    .inner
+    let cell = grid_cell(ui, 1);
+    let size = vec2(40.0, 24.0);
+    let r = cell_control(ui, cell, size, |ui| switch(ui, setter, p, size));
+    cell_label(ui, cell, label, body(12.0), TEXT_DIM);
+    r
 }
 
-/// Narrow cell with a row number ("1", "2") at knob height.
+/// A cell with a row number ("1", "2").
 fn row_tag(ui: &mut Ui, text: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(18.0, DETAIL_CELL_H), Sense::hover());
-    ui.painter().text(pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, text, bold(16.0), TEXT_FAINT);
+    let r = grid_cell(ui, 1);
+    ui.painter().text(pos2(r.center().x, r.top() + DETAIL_KNOB * 0.5), Align2::CENTER_CENTER, text, bold(16.0), TEXT_FAINT);
+}
+
+/// A live value on a small LCD (the sung note, the delay in ms, the gain ride).
+fn lcd_value(ui: &mut Ui, text: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), lcd_font(19.0), LCD_INK);
+    let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 14.0, 22.0), Sense::hover());
+    ui.painter().rect_filled(r, egui::CornerRadius::same(4), LCD);
+    ui.painter().galley(r.center() - galley.size() * 0.5, galley, LCD_INK);
+    resp
 }
 
 /// The Stack in the Double window: own on/off, two layers, the shared settings.
@@ -3947,18 +3972,18 @@ fn stack_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
     .on_hover_text(STACK_TIP);
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
+        ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
         for (n, semi, level, pan) in [("1", &p.stk1_semi, &p.stk1_level, &p.stk1_pan), ("2", &p.stk2_semi, &p.stk2_level, &p.stk2_pan)] {
             row_tag(ui, n);
-            knob_with(ui, setter, semi, "Intervall", on, 46.0, KnobLabel::Always, Some(&semi_text)).on_hover_text("Halbtöne: +12 = Oktave hoch, +7 = Quinte, −12 = Oktave tief");
-            knob(ui, setter, level, "Lautstärke", on, 46.0, KnobLabel::Always).on_hover_text("0 % = Stimme aus");
-            knob_with(ui, setter, pan, "Panorama", on, 46.0, KnobLabel::Always, Some(&pan_text));
+            knob_with(ui, setter, semi, "Intervall", on, DETAIL_KNOB, KnobLabel::Always, Some(&semi_text)).on_hover_text("Halbtöne: +12 = Oktave hoch, +7 = Quinte, −12 = Oktave tief");
+            knob(ui, setter, level, "Lautstärke", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("0 % = Stimme aus");
+            knob_with(ui, setter, pan, "Panorama", on, DETAIL_KNOB, KnobLabel::Always, Some(&pan_text));
             ui.end_row();
         }
         bool_cell(ui, setter, &p.stk_in_key, "In Tonart").on_hover_text("Mit Tune an: Die Intervalle bleiben in Tonart und Skala, eine Terz wird groß oder klein, wie es passt.");
-        knob(ui, setter, &p.stk_hpf, "Low Cut", on, 46.0, KnobLabel::Always);
-        knob(ui, setter, &p.stk_lpf, "High Cut", on, 46.0, KnobLabel::Always);
-        knob(ui, setter, &p.stk_spread, "Spread", on, 46.0, KnobLabel::Always).on_hover_text("Kleiner Zeitversatz zwischen den Stimmen: lockerer und breiter.");
+        knob(ui, setter, &p.stk_hpf, "Low Cut", on, DETAIL_KNOB, KnobLabel::Always);
+        knob(ui, setter, &p.stk_lpf, "High Cut", on, DETAIL_KNOB, KnobLabel::Always);
+        knob(ui, setter, &p.stk_spread, "Spread", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Kleiner Zeitversatz zwischen den Stimmen: lockerer und breiter.");
         // without a scale "In Tonart" has nothing to snap to; octaves always fit
         let odd = |semi: &nice_plug::prelude::FloatParam, level: &nice_plug::prelude::FloatParam| level.value() > 0.0 && semi.value().round() as i32 % 12 != 0;
         if on && p.stk_in_key.value() && p.tune_scale.value() == Scale::Chromatic && (odd(&p.stk1_semi, &p.stk1_level) || odd(&p.stk2_semi, &p.stk2_level)) {
@@ -3979,20 +4004,21 @@ fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, sh: &Shared)
         ui.label(RichText::new("Smooth").font(bold(14.0)).color(if on { TEXT } else { TEXT_DIM })).on_hover_text(SMOOTH_TIP);
         if on {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!(" {} dB ", db_text(if cut_db < 0.05 { 0.0 } else { -cut_db }))).font(lcd_font(19.0)).color(LCD_INK).background_color(LCD))
+                lcd_value(ui, &format!("{} dB", db_text(if cut_db < 0.05 { 0.0 } else { -cut_db })))
                     .on_hover_text("So stark senkt Smooth die schärfste Stelle gerade ab.");
             });
         }
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 10.0);
-        knob(ui, setter, &p.sm_amount, "Stärke", on, 46.0, KnobLabel::Always).on_hover_text("Wie viel von einer scharfen Stelle weggenommen wird (bis 12 dB).");
-        knob(ui, setter, &p.sm_sens, "Empfindlich", on, 46.0, KnobLabel::Always).on_hover_text("Höher = greift schon bei kleinen Spitzen ein. Klingt es dumpf, runterdrehen.");
+        ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
+        knob(ui, setter, &p.sm_amount, "Stärke", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Wie viel von einer scharfen Stelle weggenommen wird (bis 12 dB).");
+        knob(ui, setter, &p.sm_sens, "Empfindlich", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Höher = greift schon bei kleinen Spitzen ein. Klingt es dumpf, runterdrehen.");
         let mut listen = on && sh.sm_listen.load(Ordering::Relaxed);
-        ui.allocate_ui_with_layout(vec2(150.0, DETAIL_CELL_H), Layout::top_down(Align::Center), |ui| {
-            ui.add_space(12.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(142.0, 26.0), if on { Sense::click() } else { Sense::hover() });
+        let cell = grid_cell(ui, 2);
+        let size = vec2(cell.width() - 6.0, 26.0);
+        cell_control(ui, cell, size, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, if on { Sense::click() } else { Sense::hover() });
             let resp = resp.on_hover_text("Nur das hören, was Smooth wegnimmt. So stellen: Man hört Pfeifen und Zischen, aber kaum Worte. Geht aus, wenn du das Fenster schließt.");
             if resp.clicked() {
                 listen = !listen;
@@ -4030,43 +4056,6 @@ fn split_name(name: &str) -> (String, Option<String>) {
         }
         None => (name.trim().to_string(), None),
     }
-}
-
-fn text_width(painter: &egui::Painter, text: &str, font: &egui::FontId) -> f32 {
-    painter.layout_no_wrap(text.to_string(), font.clone(), Color32::PLACEHOLDER).size().x
-}
-
-/// `text`, cut with "…" so it fits into `max_w`.
-fn fit_text(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32) -> String {
-    if text_width(painter, text, &font) <= max_w {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut n = chars.len();
-    while n > 1 {
-        n -= 1;
-        let t: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
-        if text_width(painter, &t, &font) <= max_w {
-            return t;
-        }
-    }
-    "…".into()
-}
-
-/// Font size between `min` and `max` at which `text` fits into `max_w`.
-fn fit_size(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32, max: f32, min: f32) -> f32 {
-    let w = text_width(painter, text, &egui::FontId::new(max, font.family.clone()));
-    if w <= max_w {
-        max
-    } else {
-        (max * max_w / w).floor().max(min)
-    }
-}
-
-/// `font`, made smaller (down to 9 px) until `text` fits into `max_w`.
-fn fit_font(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32) -> egui::FontId {
-    let size = fit_size(painter, text, font.clone(), max_w, font.size, 9.0);
-    egui::FontId::new(size, font.family)
 }
 
 /// Key and scale for the Tune module's display.

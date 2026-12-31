@@ -306,6 +306,44 @@ pub fn emboss_text(painter: &Painter, pos: Pos2, align: Align2, text: &str, font
     painter.text(pos, align, text, font, color)
 }
 
+/// Width of one line of text.
+pub fn text_width(painter: &Painter, text: &str, font: &FontId) -> f32 {
+    painter.layout_no_wrap(text.to_string(), font.clone(), Color32::PLACEHOLDER).size().x
+}
+
+/// `text`, cut with "…" so it fits into `max_w`.
+pub fn fit_text(painter: &Painter, text: &str, font: FontId, max_w: f32) -> String {
+    if text_width(painter, text, &font) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let t: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
+        if text_width(painter, &t, &font) <= max_w {
+            return t;
+        }
+    }
+    "…".into()
+}
+
+/// Font size between `min` and `max` at which `text` fits into `max_w`.
+pub fn fit_size(painter: &Painter, text: &str, font: FontId, max_w: f32, max: f32, min: f32) -> f32 {
+    let w = text_width(painter, text, &FontId::new(max, font.family.clone()));
+    if w <= max_w {
+        max
+    } else {
+        (max * max_w / w).floor().max(min)
+    }
+}
+
+/// `font`, made smaller (down to 9 px) until `text` fits into `max_w`.
+pub fn fit_font(painter: &Painter, text: &str, font: FontId, max_w: f32) -> FontId {
+    let size = fit_size(painter, text, font.clone(), max_w, font.size, 9.0);
+    FontId::new(size, font.family)
+}
+
 /// Text turned by 90° (reads bottom to top), centred on `center`.
 pub fn vertical_text(painter: &Painter, center: Pos2, text: &str, font: FontId, color: Color32) {
     let galley = painter.layout_no_wrap(text.to_string(), font, color);
@@ -587,6 +625,9 @@ pub enum KnobLabel {
     Always,
 }
 
+/// Centre of a knob's name below the lower edge of the knob.
+pub const KNOB_NAME_DY: f32 = 12.0;
+
 /// Knob for any parameter: drag up/down (Shift = fine), wheel, double-click = default.
 /// Stepped parameters (modes, sync values) also step with a click.
 pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, enabled: bool, d: f32, mode: KnobLabel) -> Response {
@@ -689,11 +730,14 @@ pub fn knob_with<P: Param>(
         Some(f) => f(p.preview_plain(norm)),
         None => de_decimal(&p.normalized_value_to_string(norm, true)),
     };
-    let y = rect.top() + d + 5.0 + 7.0;
+    let y = rect.top() + d + KNOB_NAME_DY;
     let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, OFF_LABEL) };
     match mode {
         KnobLabel::Hover if touched => {
-            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, value(), bold(12.0), CANDY_LIGHT);
+            // "1/4 punktiert" is wider than a module
+            let v = value();
+            let font = fit_font(&painter, &v, bold(12.0), rect.width() + 2.0);
+            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, v, font, CANDY_LIGHT);
         }
         KnobLabel::Hover => {
             painter.text(pos2(c.x, y), Align2::CENTER_CENTER, label, body(12.0), name_col);
