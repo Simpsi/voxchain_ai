@@ -231,10 +231,16 @@ impl Biquad2 {
 
     #[inline(always)]
     pub fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+        self.process_first::<2>(x)
+    }
+
+    /// Runs only the first `M` of the two (the other one rests, its output is 0).
+    #[inline(always)]
+    pub fn process_first<const M: usize>(&mut self, x: [f32; 2]) -> [f32; 2] {
         // flush denormals in the state
         let flush = |z: f64| if z.abs() < 1e-25 { 0.0 } else { z };
         let mut y = [0.0f64; 2];
-        for i in 0..2 {
+        for i in 0..M {
             let v = x[i] as f64;
             y[i] = self.b0[i] * v + self.z1[i];
             self.z1[i] = flush(self.b1[i] * v - self.a1[i] * y[i] + self.z2[i]);

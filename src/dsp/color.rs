@@ -5,7 +5,7 @@
 //! `GLIDE_STEP` samples while something moves, so knob turns and automation never zipper.
 //! Settings given before the first sample (or after `reset()`) apply at once.
 
-use super::biquad::{Biquad, Coeffs, BUTTER4_Q};
+use super::biquad::{Biquad, Biquad2, Coeffs, BUTTER4_Q};
 
 // ---------------------------------------------------------------------------------------------
 // Parameter glides and small filters
@@ -183,41 +183,46 @@ fn soft_limit(u: f32) -> f32 {
     (1.2 + 0.4 * t).copysign(u)
 }
 
-/// One harmonic order: its high-pass and its polarity. The overtones a voice already has sit at
-/// the same frequencies; a harmonic that arrives in opposite phase would thin them out. So the
-/// polarity follows the voice: whenever adding it would cost energy, it is turned over.
+/// The harmonic orders (2nd | 3rd) side by side: their high-pass and their polarity. The
+/// overtones a voice already has sit at the same frequencies; a harmonic that arrives in opposite
+/// phase would thin them out. So the polarity follows the voice: whenever adding it would cost
+/// energy, it is turned over.
 #[derive(Clone, Copy)]
-struct Order {
-    hp: [Biquad; 2],
+struct Orders {
+    hp: [Biquad2; 2],
     /// running product with the dry signal, and own energy
-    corr: f32,
-    pow: f32,
-    want: f32,
-    sign: f32,
+    corr: [f32; 2],
+    pow: [f32; 2],
+    want: [f32; 2],
+    sign: [f32; 2],
 }
 
-impl Order {
+impl Orders {
     fn new() -> Self {
-        Self { hp: [Biquad::default(); 2], corr: 0.0, pow: 0.0, want: 1.0, sign: 1.0 }
+        Self { hp: [Biquad2::default(); 2], corr: [0.0; 2], pow: [0.0; 2], want: [1.0; 2], sign: [1.0; 2] }
     }
 
     fn reset(&mut self) {
         self.hp.iter_mut().for_each(|b| b.reset());
-        (self.corr, self.pow) = (0.0, 0.0);
+        (self.corr, self.pow) = ([0.0; 2], [0.0; 2]);
         self.sign = self.want;
     }
 
-    #[inline]
-    fn process(&mut self, h: f32, dry: f32, slow: f32, flip: f32) -> f32 {
-        let y = self.hp[0].process(h);
-        let y = self.hp[1].process(y);
-        self.corr += (y * dry - self.corr) * slow;
-        self.pow += (y * y - self.pow) * slow;
-        if self.want * self.corr < -0.25 * self.pow - 1e-12 {
-            self.want = -self.want;
+    /// The first `M` orders; the other one rests.
+    #[inline(always)]
+    fn process<const M: usize>(&mut self, h: [f32; 2], dry: f32, slow: f32, flip: f32) -> [f32; 2] {
+        let y = self.hp[0].process_first::<M>(h);
+        let mut y = self.hp[1].process_first::<M>(y);
+        for i in 0..M {
+            self.corr[i] += (y[i] * dry - self.corr[i]) * slow;
+            self.pow[i] += (y[i] * y[i] - self.pow[i]) * slow;
+            if self.want[i] * self.corr[i] < -0.25 * self.pow[i] - 1e-12 {
+                self.want[i] = -self.want[i];
+            }
+            self.sign[i] += (self.want[i] - self.sign[i]) * flip;
+            y[i] *= self.sign[i];
         }
-        self.sign += (self.want - self.sign) * flip;
-        y * self.sign
+        y
     }
 }
 
@@ -240,8 +245,7 @@ struct Harmonics {
     rel: f32,
     slow: f32,
     flip: f32,
-    second: Order,
-    third: Order,
+    orders: Orders,
     /// Low-pass the sources (2nd harmonics only from below 0.22 fs, 3rd from below 0.15 fs) so
     /// the products stay below Nyquist; off where the source is band-limited already.
     band_limit: bool,
@@ -264,8 +268,7 @@ impl Harmonics {
             rel: c(0.040),
             slow: c(0.050),
             flip: c(0.015),
-            second: Order::new(),
-            third: Order::new(),
+            orders: Orders::new(),
             band_limit,
             lp2: Lp2::new(sr, 0.22 * sr),
             lp3: Lp2::new(sr, 0.15 * sr),
@@ -280,9 +283,8 @@ impl Harmonics {
         // the 3rd harmonics of a band near the top would fold back below Nyquist: fade them out
         self.k3 = k3 * ((0.4 * sr - 3.0 * center_hz) / (0.1 * sr)).clamp(0.0, 1.0);
         let f = above_hz.min(sr * 0.45);
-        for o in [&mut self.second, &mut self.third] {
-            o.hp[0].set(Coeffs::highpass(sr, f, BUTTER4_Q[0]));
-            o.hp[1].set(Coeffs::highpass(sr, f, BUTTER4_Q[1]));
+        for (hp, q) in self.orders.hp.iter_mut().zip(BUTTER4_Q) {
+            hp.set([Coeffs::highpass(sr, f, q); 2]);
         }
     }
 
@@ -294,8 +296,7 @@ impl Harmonics {
     fn reset(&mut self) {
         self.env = 0.0;
         self.gain = self.target;
-        self.second.reset();
-        self.third.reset();
+        self.orders.reset();
         self.lp2.reset();
         self.lp3.reset();
     }
@@ -321,12 +322,13 @@ impl Harmonics {
         let u3 = soft_limit(s3 * inv);
         let g = a * drive * self.gain;
         let h2 = g * self.k2 * (2.0 * u2 * u2 - 1.0);
-        let mut y = self.second.process(h2, dry, self.slow, self.flip);
         if self.k3 != 0.0 {
             let h3 = g * drive.sqrt() * self.k3 * (4.0 * u3 * u3 - 3.0) * u3;
-            y += self.third.process(h3, dry, self.slow, self.flip);
+            let y = self.orders.process::<2>([h2, h3], dry, self.slow, self.flip);
+            y[0] + y[1]
+        } else {
+            self.orders.process::<1>([h2, 0.0], dry, self.slow, self.flip)[0]
         }
-        y
     }
 }
 

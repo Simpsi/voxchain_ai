@@ -4,7 +4,7 @@
 //! Parameters that would step audibly (makeup, mix, threshold, drive, ceiling, crossover) glide
 //! per sample; settings given before the first sample (or after `reset()`) apply at once.
 
-use super::biquad::{Biquad, Coeffs};
+use super::biquad::{Biquad, Biquad2, Coeffs};
 use super::util::{db_to_gain, gain_to_db, peak, tc_coeff};
 
 /// Moves `v` towards `t` (one-pole coefficient `c`), snapping when closer than `eps`.
@@ -287,8 +287,8 @@ impl Breath {
 /// speech). Passages below -60 dBFS are left alone.
 pub struct DeEsser {
     sr: f32,
-    lp: [Biquad; 2],
-    hp: [Biquad; 2],
+    /// two in a row, each low-pass | high-pass
+    split: [Biquad2; 2],
     env: f32,
     env_full: f32,
     env_att: f32,
@@ -315,8 +315,7 @@ impl DeEsser {
     pub fn new(sr: f32) -> Self {
         Self {
             sr,
-            lp: [Biquad::new(Coeffs::lowpass(sr, 6500.0, 0.707)); 2],
-            hp: [Biquad::new(Coeffs::highpass(sr, 6500.0, 0.707)); 2],
+            split: [Biquad2::new([Coeffs::lowpass(sr, 6500.0, 0.707), Coeffs::highpass(sr, 6500.0, 0.707)]); 2],
             env: 0.0,
             env_full: 0.0,
             env_att: tc_coeff(0.3, sr),
@@ -354,8 +353,7 @@ impl DeEsser {
         // Linkwitz-Riley 4th order split: low + high sum to an all-pass, both bands in phase
         let lp = Coeffs::lowpass(self.sr, self.freq, 0.707);
         let hp = Coeffs::highpass(self.sr, self.freq, 0.707);
-        self.lp.iter_mut().for_each(|b| b.set(lp));
-        self.hp.iter_mut().for_each(|b| b.set(hp));
+        self.split.iter_mut().for_each(|b| b.set([lp, hp]));
     }
 
     pub fn reset(&mut self) {
@@ -363,8 +361,7 @@ impl DeEsser {
             self.freq = self.freq_t;
             self.set_split();
         }
-        self.lp.iter_mut().for_each(|b| b.reset());
-        self.hp.iter_mut().for_each(|b| b.reset());
+        self.split.iter_mut().for_each(|b| b.reset());
         self.env = 0.0;
         self.env_full = 0.0;
         self.gr_db = 0.0;
@@ -383,10 +380,8 @@ impl DeEsser {
                 self.set_split();
             }
         }
-        let l0 = self.lp[0].process(x);
-        let low = self.lp[1].process(l0);
-        let h0 = self.hp[0].process(x);
-        let high = self.hp[1].process(h0);
+        let y = self.split[0].process([x, x]);
+        let [low, high] = self.split[1].process(y);
         let a = high.abs();
         let c = if a > self.env { self.env_att } else { self.env_rel };
         self.env = a + (self.env - a) * c;
@@ -1212,9 +1207,10 @@ impl Suppressor {
         self.cut_db.iter().cloned().fold(0.0, f32::max)
     }
 
-    #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
-        let mut cut = 0.0;
+    /// One sample through all bands; returns what they take away.
+    #[inline(always)]
+    fn bands(&mut self, x: f32) -> f32 {
+        let mut part = [0.0; SM_BANDS];
         for i in 0..SM_BANDS {
             let v3 = x - self.s2[i];
             let v1 = self.a1[i] * self.s1[i] + self.a2[i] * v3;
@@ -1224,24 +1220,41 @@ impl Suppressor {
             let bp = self.k * v1;
             self.pow[i] += self.pow_c * (bp * bp - self.pow[i]);
             self.sub[i] += self.inc[i];
-            cut += self.sub[i] * bp;
+            part[i] = self.sub[i] * bp;
         }
         self.full += self.pow_c * (x * x - self.full);
-        self.n += 1;
-        if self.n >= SM_STEP {
-            self.n = 0;
-            self.update();
-        }
         if self.active {
-            x - cut
+            part[SM_FIRST..=SM_LAST].iter().fold(0.0, |cut, p| cut + p)
         } else {
-            x
+            0.0
         }
     }
 
+    /// One sample.
+    pub fn process(&mut self, x: f32) -> f32 {
+        let mut x = [x];
+        self.process_block(&mut x);
+        x[0]
+    }
+
     /// A block, in place.
-    pub fn process_block(&mut self, x: &mut [f32]) {
-        x.iter_mut().for_each(|x| *x = self.process(*x));
+    pub fn process_block(&mut self, mut x: &mut [f32]) {
+        while !x.is_empty() {
+            let (now, later) = x.split_at_mut((SM_STEP - self.n).min(x.len()));
+            let last = now[now.len() - 1];
+            for x in now.iter_mut() {
+                *x -= self.bands(*x);
+            }
+            self.n += now.len();
+            if self.n >= SM_STEP {
+                self.n = 0;
+                self.update();
+                if !self.active {
+                    now[now.len() - 1] = last;
+                }
+            }
+            x = later;
+        }
     }
 
     fn update(&mut self) {
