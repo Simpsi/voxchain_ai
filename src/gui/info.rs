@@ -2,10 +2,10 @@
 
 use super::status::StatusKind;
 use super::text::split_name;
-use super::widgets::{row, ROW_H};
+use super::widgets::{row, window, ROW_H};
 use super::VoxGui;
 use crate::ai::names_match;
-use crate::host::{scan, SlotJob, SlotPos};
+use crate::host::{scan, SlotPos};
 use crate::model::{ExternalStep, Slot};
 use crate::theme::*;
 use egui::{vec2, Align, Align2, Color32, Layout, RichText, Ui};
@@ -19,11 +19,7 @@ impl VoxGui {
             (ai.chain_name.clone(), ai.explanation.clone(), ai.sources.clone(), ai.external.clone())
         };
         let reply = self.ai_reply.clone();
-        egui::Window::new("Chain")
-            .id(egui::Id::unique("chain_info"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Chain", &mut open)
             .default_width(440.0)
             .anchor(Align2::LEFT_TOP, vec2(150.0, 70.0))
             .show(ctx, |ui| {
@@ -116,8 +112,7 @@ impl VoxGui {
             self.set_status(format!("{} nicht als VST3 gefunden – im FL-Mixer einsetzen", st.plugin), StatusKind::Err);
             return;
         };
-        let slots = self.params.slots.0.clone();
-        if slots.first_free().is_none() {
+        if self.params.slots.0.first_free().is_none() {
             self.set_status("Alle 4 Plugin-Slots sind belegt", StatusKind::Err);
             return;
         }
@@ -126,8 +121,7 @@ impl VoxGui {
             Slot::Mid => SlotPos::Mid,
             _ => SlotPos::Post,
         };
-        self.set_status(format!("{} wird geladen …", e.name), StatusKind::Info);
-        slots.post(SlotJob::Load { path: e.path, class_name: e.class_name, pos, label: e.name });
+        self.load_plugin(e, pos);
     }
 }
 

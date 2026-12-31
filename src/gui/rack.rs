@@ -3,11 +3,12 @@
 use super::detail::{FX2_TIP, SMOOTH_TIP, STACK_TIP};
 use super::slots::{plugin_strip, SlotAction};
 use super::text::tune_tag;
+use super::widgets::click_area;
 use super::{Panel, VoxGui};
 use crate::host::{SlotPos, SlotView, NUM_SLOTS};
 use crate::params::VoxParams;
 use crate::theme::*;
-use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, Ui, UiBuilder};
 use nice_plug::context::gui::ParamSetter;
 use nice_plug::prelude::BoolParam;
 use std::sync::atomic::Ordering;
@@ -178,10 +179,7 @@ impl VoxGui {
         let open = self.panel == Some(Panel::Module(m));
 
         let head = Rect::from_min_size(r.min, vec2(r.width(), 48.0));
-        let hr = ui
-            .interact(head, ui.scope_id().with(("module", m as u8)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Alle Einstellungen");
+        let hr = click_area(ui, head, ("module", m as u8), true).on_hover_text("Alle Einstellungen");
         if hr.clicked() {
             self.toggle_panel(Panel::Module(m));
         }
@@ -208,10 +206,7 @@ impl VoxGui {
         if let Some((param, label, tip)) = extra {
             let sr = Rect::from_center_size(pos2(r.center().x, r.top() + 38.0), vec2((r.width() - 6.0).min(66.0), 17.0));
             let on = param.value();
-            let resp = ui
-                .interact(sr, ui.scope_id().with(label), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{tip}\nKlick: an/aus · Einstellungen: Klick auf „{}“", m.name()));
+            let resp = click_area(ui, sr, label, true).on_hover_text(format!("{tip}\nKlick: an/aus · Einstellungen: Klick auf „{}“", m.name()));
             led_text_pill(&painter, sr, on, face, resp.hovered(), label);
             if resp.clicked() {
                 set_param(setter, param, !on);
@@ -230,10 +225,7 @@ impl VoxGui {
             gr_leds(&painter, Rect::from_center_size(pos2(r.center().x, r.bottom() - 44.0), vec2(52.0, 6.0)), if on { gr } else { 0.0 }, face);
         }
         let pr = Rect::from_center_size(pos2(r.center().x, r.bottom() - 20.0), vec2(34.0, 22.0));
-        let presp = ui
-            .interact(pr, ui.scope_id().with(("power", m as u8)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if on { "Ausschalten" } else { "Einschalten" });
+        let presp = click_area(ui, pr, ("power", m as u8), true).on_hover_text(if on { "Ausschalten" } else { "Einschalten" });
         led_pill(&painter, pr, on, face, presp.hovered());
         if presp.clicked() {
             let bp = m.on_param(&p);

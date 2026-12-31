@@ -2,6 +2,7 @@
 
 use super::status::StatusKind;
 use super::text::{db_text, key_text, sung_root, tuning_note};
+use super::widgets::{click_area, window};
 use super::{Panel, VoxGui};
 use crate::ai::{AiMode, BEAT_FIT_PROMPT};
 use crate::check::{self, Tip};
@@ -9,7 +10,7 @@ use crate::mic;
 use crate::model::{ranges, Key, Scale, Settings};
 use crate::theme::*;
 use crate::{ANALYSIS_NONE, ANALYSIS_START, ANALYSIS_STOP};
-use egui::{pos2, vec2, Align, Align2, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
+use egui::{pos2, vec2, Align, Align2, Layout, Rect, RichText, Stroke, Ui, UiBuilder};
 use nice_plug::context::gui::ParamSetter;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -143,12 +144,7 @@ impl VoxGui {
                 .on_hover_text(tip)
                 .clicked()
             {
-                // the prompt line keeps what the user is typing
-                if self.config.mode == AiMode::App {
-                    self.copy_app_prompt(BEAT_FIT_PROMPT.to_string());
-                } else {
-                    self.generate(BEAT_FIT_PROMPT.to_string());
-                }
+                self.send_wish(BEAT_FIT_PROMPT);
             }
         });
     }
@@ -166,11 +162,7 @@ impl VoxGui {
         let mut apply: Option<(String, Settings)> = None;
         let mic_on = self.params.mic_on.value();
         let mut open_mic = false;
-        egui::Window::new("Stimme geprüft")
-            .id(egui::Id::unique("tips"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Stimme geprüft", &mut open)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 120.0))
             .show(ctx, |ui| {
                 ui.set_width(500.0);
@@ -203,15 +195,7 @@ impl VoxGui {
                 ui.label(RichText::new("Aus der letzten Analyse, verglichen mit einer durchschnittlichen Stimme. Dein Ohr entscheidet.").font(body(12.0)).color(TEXT_FAINT));
             });
         if let Some((what, s)) = apply {
-            // an own step to undo; the chain keeps its name and counts as changed
-            let before = self.snap();
-            let base = self.baseline();
-            self.push_undo(before);
-            self.redo.clear();
-            self.apply_settings(setter, &s);
-            if let Some(a) = self.applied.as_mut() {
-                a.base = base;
-            }
+            self.apply_change(setter, &s);
             self.set_status(format!("✔ {what}"), StatusKind::Ok);
         }
         if !open {
@@ -317,8 +301,7 @@ impl VoxGui {
         let mut clicked: Option<usize> = None;
         for (i, (label, value, tip)) in rows.iter().enumerate() {
             let rr = Rect::from_min_size(pos2(area.left() - 5.0, area.top() + i as f32 * row_h), vec2(area.width() + 10.0, row_h));
-            let resp = ui.interact(rr, ui.scope_id().with(("analysis_row", i)), if tip.is_some() { Sense::click() } else { Sense::hover() });
-            let resp = if tip.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+            let resp = click_area(ui, rr, ("analysis_row", i), tip.is_some());
             if tip.is_some() && resp.hovered() {
                 painter.rect_filled(rr, egui::CornerRadius::same(3), with_alpha(LCD_INK, 0.10));
             }
@@ -355,8 +338,7 @@ impl VoxGui {
             }
             1 => {
                 if let Some((_, target)) = v.vocal {
-                    set_param(setter, &p.in_gain, target);
-                    self.set_status(format!("Input-Gain auf {} dB gesetzt", db_text(target)), StatusKind::Ok);
+                    self.set_input_gain(setter, target);
                 }
             }
             _ => {

@@ -2,7 +2,7 @@
 
 use super::chain::keep_song;
 use super::status::StatusKind;
-use super::widgets::{select_all, MENU_PAD};
+use super::widgets::{select_all, window, MENU_PAD};
 use super::{VoxGui, CLIPBOARD_EMPTY};
 use crate::model::{Scale, TuneS};
 use crate::theme::*;
@@ -172,10 +172,7 @@ impl VoxGui {
         let mut cancel = false;
         let mut save = false;
         let n_slots = self.params.slots.0.loaded_names().len();
-        egui::Window::new("Preset speichern")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Preset speichern", &mut open)
             .default_width(340.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, -80.0))
             .show(ctx, |ui| {

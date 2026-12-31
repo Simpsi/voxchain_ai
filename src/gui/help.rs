@@ -1,5 +1,6 @@
 //! The help window. Everything explanatory lives here, not on the surface.
 
+use super::widgets::window;
 use super::VoxGui;
 use crate::theme::*;
 use egui::{vec2, Align, Align2, Color32, RichText};
@@ -191,10 +192,7 @@ impl VoxGui {
         let mut open = self.show_help;
         // opened from elsewhere (e.g. "Beat?"): that section open and in view, once
         let focus = self.help_section.take();
-        egui::Window::new("Hilfe")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Hilfe", &mut open)
             .default_width(540.0)
             .max_height(560.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))

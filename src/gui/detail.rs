@@ -2,14 +2,14 @@
 
 use super::rack::Module;
 use super::text::{beats_text, bits_text, cents_text, db_text, pan_text, semi_text, tone_text};
-use super::widgets::{bool_cell, cell_control, cell_label, cols, enum_select, grid_cell, lcd_value, row_tag, CELL_GAP, DETAIL_KNOB};
+use super::widgets::{bool_cell, cell_control, cell_label, cols, enum_select, grid_cell, power_row, row_tag, window, CELL_GAP, DETAIL_KNOB};
 use super::VoxGui;
 use crate::dsp::analyzer::note_name;
 use crate::model::{FxType, SatType, Scale};
 use crate::params::VoxParams;
 use crate::theme::*;
 use crate::Shared;
-use egui::{vec2, Align, Align2, Layout, RichText, Sense, Ui};
+use egui::{vec2, Align2, RichText, Sense, Ui};
 use nice_plug::context::gui::ParamSetter;
 use std::sync::atomic::Ordering;
 
@@ -21,11 +21,7 @@ impl VoxGui {
         let info = self.detail_info(m);
         // 2 more than needed, so rounding never wraps a row
         let w = cols(detail_cols(m)) + 2.0;
-        egui::Window::new(m.title())
-            .id(egui::Id::unique(("module_detail", m as u8)))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window(m.title(), &mut open)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 176.0))
             .default_width(w)
             .show(ctx, |ui| {
@@ -35,16 +31,7 @@ impl VoxGui {
                     fx_section(ui, setter, &p);
                     return;
                 }
-                ui.horizontal(|ui| {
-                    switch(ui, setter, m.on_param(&p), vec2(34.0, 22.0));
-                    ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
-                    if let Some(info) = &info {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            lcd_value(ui, info);
-                        });
-                    }
-                });
-                ui.add_space(8.0);
+                power_row(ui, setter, m.on_param(&p), None, info.as_ref().map(|t| (t.as_str(), "")));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
                     detail_controls(ui, setter, &p, m, on);
@@ -61,6 +48,7 @@ impl VoxGui {
         }
     }
 
+    /// Live value of a module for its settings window.
     fn detail_info(&self, m: Module) -> Option<String> {
         match m {
             Module::Tune if self.params.tune_on.value() && self.shared.tune_voiced.load(Ordering::Relaxed) => {
@@ -293,13 +281,7 @@ fn stack_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
     let on = p.stk_on.value();
     ui.add_space(6.0);
     ui.separator();
-    ui.horizontal(|ui| {
-        switch(ui, setter, &p.stk_on, vec2(34.0, 22.0));
-        ui.label(RichText::new("Stack").font(bold(14.0)).color(if on { TEXT } else { TEXT_DIM }));
-    })
-    .response
-    .on_hover_text(STACK_TIP);
-    ui.add_space(8.0);
+    power_row(ui, setter, &p.stk_on, Some(("Stack", STACK_TIP)), None);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
         for (n, semi, level, pan) in [("1", &p.stk1_semi, &p.stk1_level, &p.stk1_pan), ("2", &p.stk2_semi, &p.stk2_level, &p.stk2_pan)] {
@@ -328,17 +310,8 @@ fn smooth_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams, sh: &Shared)
     let on = p.sm_on.value();
     ui.add_space(6.0);
     ui.separator();
-    ui.horizontal(|ui| {
-        switch(ui, setter, &p.sm_on, vec2(34.0, 22.0));
-        ui.label(RichText::new("Smooth").font(bold(14.0)).color(if on { TEXT } else { TEXT_DIM })).on_hover_text(SMOOTH_TIP);
-        if on {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                lcd_value(ui, &format!("{} dB", db_text(if cut_db < 0.05 { 0.0 } else { -cut_db })))
-                    .on_hover_text("So stark senkt Smooth die schärfste Stelle gerade ab.");
-            });
-        }
-    });
-    ui.add_space(8.0);
+    let cut = format!("{} dB", db_text(if cut_db < 0.05 { 0.0 } else { -cut_db }));
+    power_row(ui, setter, &p.sm_on, Some(("Smooth", SMOOTH_TIP)), on.then_some((cut.as_str(), "So stark senkt Smooth die schärfste Stelle gerade ab.")));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
         knob(ui, setter, &p.sm_amount, "Stärke", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Wie viel von einer scharfen Stelle weggenommen wird (bis 12 dB).");

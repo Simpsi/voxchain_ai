@@ -1,7 +1,7 @@
 //! Building blocks of the windows: the grid of the module settings, rows, focus.
 
 use crate::theme::*;
-use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use nice_plug::context::gui::ParamSetter;
 use nice_plug::prelude::{BoolParam, Enum, EnumParam, Param};
 use std::time::Duration;
@@ -144,6 +144,47 @@ pub(super) fn row_tag(ui: &mut Ui, text: &str) {
     ui.painter().text(pos2(r.center().x, r.top() + DETAIL_KNOB * 0.5), Align2::CENTER_CENTER, text, bold(16.0), TEXT_FAINT);
 }
 
+/// One of VoxChain's windows: fixed size, fixed place (the caller anchors it). The title is its id.
+pub(super) fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
+    egui::Window::new(title).open(open).collapsible(false).resizable(false)
+}
+
+/// Something painted that can be clicked: a hand over it while `enabled`.
+pub(super) fn click_area(ui: &Ui, r: Rect, salt: impl egui::AsIdSalt, enabled: bool) -> egui::Response {
+    let id = ui.scope_id().with(salt);
+    if enabled {
+        ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        ui.interact(r, id, Sense::hover())
+    }
+}
+
+/// First line of a settings section: its switch with a name (or just "An"/"Aus") and, on the
+/// right, a live value with its tooltip ("" = none).
+pub(super) fn power_row(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, name: Option<(&str, &str)>, value: Option<(&str, &str)>) {
+    let on = p.value();
+    ui.horizontal(|ui| {
+        switch(ui, setter, p, vec2(34.0, 22.0));
+        match name {
+            Some((name, tip)) => {
+                ui.label(RichText::new(name).font(bold(14.0)).color(if on { TEXT } else { TEXT_DIM })).on_hover_text(tip);
+            }
+            None => {
+                ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
+            }
+        }
+        if let Some((text, tip)) = value {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let r = lcd_value(ui, text);
+                if !tip.is_empty() {
+                    r.on_hover_text(tip);
+                }
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
 /// Height of a row with buttons or text fields in the windows.
 pub(super) const ROW_H: f32 = 30.0;
 
@@ -154,7 +195,7 @@ pub(super) fn row<R>(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// A live value on a small LCD (the sung note, the delay in ms, the gain ride).
-pub(super) fn lcd_value(ui: &mut Ui, text: &str) -> egui::Response {
+fn lcd_value(ui: &mut Ui, text: &str) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), lcd_font(19.0), LCD_INK);
     let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 14.0, 22.0), Sense::hover());
     ui.painter().rect_filled(r, egui::CornerRadius::same(4), LCD);

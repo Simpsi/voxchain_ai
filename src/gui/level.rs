@@ -3,7 +3,7 @@
 use super::help::help_index;
 use super::status::StatusKind;
 use super::text::db_text;
-use super::widgets::{bool_cell, cols, lcd_value, CELL_GAP, DETAIL_KNOB};
+use super::widgets::{bool_cell, click_area, cols, power_row, window, CELL_GAP, DETAIL_KNOB};
 use super::{Panel, VoxGui};
 use crate::theme::*;
 use egui::{pos2, vec2, Align, Align2, Layout, Rect, RichText, Sense, Ui, UiBuilder};
@@ -104,9 +104,7 @@ impl VoxGui {
         let lr = Rect::from_center_size(pos2(r.left() + 43.0, r.center().y + 73.0), vec2(68.0, 20.0));
         let lvl_on = p.lvl_on.value();
         let text = if lvl_on { format!("{} dB", db_text(self.shared.lvl_ride.load(Ordering::Relaxed))) } else { "Auto".to_string() };
-        let resp = ui
-            .interact(lr, ui.scope_id().with("auto_level"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let resp = click_area(ui, lr, "auto_level", true)
             .on_hover_text("Auto-Level: hält die Stimme gleich laut, wie eine Hand am Fader.\nKlick: Einstellungen · Rechtsklick: an/aus");
         led_text_pill(&painter, lr, lvl_on, base, resp.hovered() || self.panel == Some(Panel::Level), &text);
         if resp.clicked() {
@@ -119,9 +117,7 @@ impl VoxGui {
         // the mic profile under the Output knob (it is the very first thing in the chain, but
         // there is no room left of the input)
         let mr = Rect::from_center_size(pos2(r.left() + 113.0, r.center().y + 73.0), vec2(64.0, 20.0));
-        let resp = ui
-            .interact(mr, ui.scope_id().with("mic_profile"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let resp = click_area(ui, mr, "mic_profile", true)
             .on_hover_text("Mikro-Profil: gleicht dein Mikro und deinen Raum aus, bevor die Chain anfängt.\nKlick: einmessen und einstellen");
         led_text_pill(&painter, mr, p.mic_on.value(), base, resp.hovered() || self.panel == Some(Panel::Mic), "Mikro");
         if resp.clicked() {
@@ -153,8 +149,7 @@ impl VoxGui {
         let no_beat = probe == nice_plug::SIDECHAIN_NOT_PASSED || probe == 0 || self.beat_silent_since.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
         if no_beat {
             let rr = Rect::from_center_size(pos2(mr.center().x - 5.0, mr.bottom() + 31.0), vec2(40.0, 16.0));
-            let resp = ui.interact(rr, ui.scope_id().with("beat_check"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let resp = resp.on_hover_ui(|ui| {
+            let resp = click_area(ui, rr, "beat_check", true).on_hover_ui(|ui| {
                 ui.label(sidechain_tip(probe, v_beat));
                 ui.label(RichText::new("Klick: Anleitung").color(TEXT_FAINT));
             });
@@ -171,10 +166,7 @@ impl VoxGui {
         if let Some(rms) = self.level.warning() {
             let c = pos2(meter(0).center().x, meter(0).bottom() + 31.0);
             let target = (gain + (LEVEL_TARGET - rms)).clamp(-24.0, 24.0);
-            let resp = ui
-                .interact(Rect::from_center_size(c, vec2(18.0, 18.0)), ui.scope_id().with("level_light"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let resp = resp.on_hover_ui(|ui| {
+            let resp = click_area(ui, Rect::from_center_size(c, vec2(18.0, 18.0)), "level_light", true).on_hover_ui(|ui| {
                 let what = if rms < LEVEL_RANGE.0 { "zu leise" } else { "zu laut" };
                 ui.label(format!("Stimme {what} (ca. {} dBFS)", format!("{rms:.0}").replace('-', "−")));
                 ui.label(RichText::new(format!("Klick: Input auf {} dB (Ziel −18 dBFS)", db_text(target))).color(TEXT_FAINT));
@@ -182,10 +174,14 @@ impl VoxGui {
             painter.circle_filled(c, if resp.hovered() { 7.0 } else { 6.0 }, with_alpha(WARN, 0.28));
             painter.circle_filled(c, 3.5, WARN);
             if resp.clicked() {
-                set_param(setter, &p.in_gain, target);
-                self.set_status(format!("Input-Gain auf {} dB gesetzt", db_text(target)), StatusKind::Ok);
+                self.set_input_gain(setter, target);
             }
         }
+    }
+
+    pub(super) fn set_input_gain(&mut self, setter: &ParamSetter, db: f32) {
+        set_param(setter, &self.params.in_gain, db);
+        self.set_status(format!("Input-Gain auf {} dB gesetzt", db_text(db)), StatusKind::Ok);
     }
 
     /// Auto-Level settings, above the bottom bar next to its pill.
@@ -195,28 +191,16 @@ impl VoxGui {
         let ride = self.shared.lvl_ride.load(Ordering::Relaxed);
         let s = ctx.content_rect();
         let w = cols(4) + 2.0;
-        egui::Window::new("Auto-Level")
-            .id(egui::Id::unique("auto_level"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Auto-Level", &mut open)
             // bottom edge just above the bottom bar (it starts 506 below the top)
             .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -(s.height() - 500.0).max(0.0)))
             .default_width(w)
             .show(ctx, |ui| {
                 ui.set_width(w);
                 let on = p.lvl_on.value();
-                ui.horizontal(|ui| {
-                    switch(ui, setter, &p.lvl_on, vec2(34.0, 22.0));
-                    ui.label(RichText::new(if on { "An" } else { "Aus" }).color(TEXT_DIM));
-                    if on {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            lcd_value(ui, &format!("{} dB", db_text(ride)))
-                                .on_hover_text("So weit hebt Auto-Level die Stimme gerade an (+) oder senkt sie ab (−).");
-                        });
-                    }
-                });
-                ui.add_space(8.0);
+                let ride = format!("{} dB", db_text(ride));
+                let value = on.then_some((ride.as_str(), "So weit hebt Auto-Level die Stimme gerade an (+) oder senkt sie ab (−)."));
+                power_row(ui, setter, &p.lvl_on, None, value);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(CELL_GAP, 10.0);
                     knob(ui, setter, &p.lvl_target, "Ziel", on, DETAIL_KNOB, KnobLabel::Always).on_hover_text("Auf diese Lautstärke (RMS) wird die Stimme gefahren. −18 dB passt meist.");

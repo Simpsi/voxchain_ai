@@ -1,6 +1,7 @@
 //! The mic profile: measuring, comparing, the saved one.
 
 use super::status::StatusKind;
+use super::widgets::window;
 use super::VoxGui;
 use crate::ai::{Config, MicProfile};
 use crate::mic::{self, MicCurve};
@@ -38,11 +39,7 @@ impl VoxGui {
         let up_to_date = measured.as_ref().is_ok_and(|m| same(m, &now));
         let (mut switch_to, mut save, mut load, mut delete) = (None, false, false, false);
         let s = ctx.content_rect();
-        egui::Window::new("Mikro-Profil")
-            .id(egui::Id::unique("mic_profile"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Mikro-Profil", &mut open)
             .anchor(Align2::LEFT_BOTTOM, vec2(16.0, -(s.height() - 500.0).max(0.0)))
             .show(ctx, |ui| {
                 ui.set_width(430.0);

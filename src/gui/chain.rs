@@ -4,7 +4,7 @@
 use super::status::StatusKind;
 use super::text::{redo_text, sung_root, undo_text};
 use super::{VoxGui, CLIPBOARD_EMPTY};
-use crate::ai::{build_app_prompt, parse_pasted, AiRequest, Config};
+use crate::ai::{build_app_prompt, parse_pasted, AiMode, AiRequest, Config};
 use crate::host::{scan, SlotJob};
 use crate::mic;
 use crate::model::{ChainSpec, ExternalStep, Key, Scale, Settings};
@@ -37,7 +37,7 @@ pub(super) struct Applied {
     /// the parameters once they took the change
     settled: Cell<Option<Settings>>,
     /// reference for the "modified" mark when it isn't `settled` (a restored undo step or A/B side)
-    pub(super) base: Option<Settings>,
+    base: Option<Settings>,
 }
 
 impl VoxGui {
@@ -55,24 +55,17 @@ impl VoxGui {
         } else {
             Vec::new()
         };
-        let settings = self.live_settings();
         let mic_now = self.params.mic();
-        let (analysis, history, current) = {
+        let (analysis, history) = {
             let ai = self.params.ai.read();
             (
                 ai.analysis.as_ref().map(|a| mic::as_if(a, &mic_now)),
                 ai.history.iter().map(|h| (h.prompt.clone(), h.chain_name.clone())).collect(),
-                ChainSpec {
-                    name: ai.chain_name.clone(),
-                    explanation: ai.explanation.clone(),
-                    external_plugins: ai.external.clone(),
-                    settings,
-                },
             )
         };
         AiRequest {
             prompt,
-            current,
+            current: self.current_spec(),
             tempo: self.shared.tempo.load(Ordering::Relaxed) as f64,
             sample_rate: self.shared.sample_rate.load(Ordering::Relaxed),
             analysis,
@@ -91,6 +84,16 @@ impl VoxGui {
                 Some(a) if a.vocal_present => None,
                 _ => self.config.voice_profile.as_ref().map(|v| mic::as_if(&v.analysis, &mic_now)),
             },
+        }
+    }
+
+    /// A ready-made wish (chip, beat key), sent the way the mode has it. The prompt line keeps
+    /// what the user is typing.
+    pub(super) fn send_wish(&mut self, wish: &str) {
+        if self.config.mode == AiMode::App {
+            self.copy_app_prompt(wish.to_string());
+        } else {
+            self.generate(wish.to_string());
         }
     }
 
@@ -259,6 +262,19 @@ impl VoxGui {
         }
     }
 
+    /// Settings changed for the user (a tip): an own step to undo; the chain keeps its name and
+    /// counts as changed.
+    pub(super) fn apply_change(&mut self, setter: &ParamSetter, s: &Settings) {
+        let before = self.snap();
+        let base = self.baseline();
+        self.push_undo(before);
+        self.redo.clear();
+        self.apply_settings(setter, s);
+        if let Some(a) = self.applied.as_mut() {
+            a.base = base;
+        }
+    }
+
     fn restore(&mut self, setter: &ParamSetter, s: &Snap) {
         self.apply_settings(setter, &s.settings);
         if let Some(a) = self.applied.as_mut() {
@@ -371,11 +387,7 @@ impl VoxGui {
             self.set_status("Bitte einen Namen eingeben.", StatusKind::Err);
             return false;
         }
-        let (explanation, external) = {
-            let ai = self.params.ai.read();
-            (ai.explanation.clone(), ai.external.clone())
-        };
-        let spec = ChainSpec { name: name.to_string(), explanation, external_plugins: external, settings: self.live_settings() };
+        let spec = ChainSpec { name: name.to_string(), ..self.current_spec() };
         if with_slots {
             // the plugins are asked for their state after this frame, then the preset is
             // written; the result comes back through poll_slots()

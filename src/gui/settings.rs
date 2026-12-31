@@ -2,7 +2,7 @@
 
 use super::status::StatusKind;
 use super::text::plugin_count;
-use super::widgets::{row, ROW_H};
+use super::widgets::{row, window, ROW_H};
 use super::{CfgEdit, VoxGui};
 use crate::ai::{AiMode, Config, VoiceProfile, MODELS};
 use crate::plugins;
@@ -24,10 +24,7 @@ impl VoxGui {
         let mut open = self.show_plugins;
         let mut save_now = false;
         let mut use_mine: Option<bool> = None;
-        egui::Window::new("Meine Plugins")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Meine Plugins", &mut open)
             .default_width(380.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
@@ -119,10 +116,7 @@ impl VoxGui {
         let section = |ui: &mut Ui, t: &str| {
             ui.label(RichText::new(t).font(bold(14.0)).color(Color32::WHITE));
         };
-        egui::Window::new("Einstellungen")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Einstellungen", &mut open)
             .default_width(440.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {

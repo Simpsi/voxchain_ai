@@ -1,11 +1,11 @@
 //! Own plugins in the module row: the "+" with its list, the strip of a loaded plugin.
 
 use super::status::StatusKind;
-use super::widgets::{row, MENU_PAD};
+use super::widgets::{click_area, row, MENU_PAD};
 use super::VoxGui;
 use crate::host::{scan, SlotJob, SlotPos, SlotView};
 use crate::theme::*;
-use egui::{pos2, vec2, Color32, Rect, RichText, Sense, Ui};
+use egui::{pos2, vec2, Color32, Rect, RichText, Ui};
 
 impl VoxGui {
     /// "+" between the modules where own plugins can go.
@@ -16,8 +16,7 @@ impl VoxGui {
         painter.rect_filled(r, egui::CornerRadius::same(10), over(base, Color32::from_rgb(12, 4, 36), 0.35));
         let kr = Rect::from_center_size(pos2(r.center().x, r.center().y - 22.0), vec2(18.0, 18.0));
         let enabled = free.is_some();
-        let resp = ui.interact(kr.expand(3.0), ui.scope_id().with(("insert", pos as u8)), if enabled { Sense::click() } else { Sense::hover() });
-        let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let resp = click_area(ui, kr.expand(3.0), ("insert", pos as u8), enabled);
         let hi = if enabled && resp.hovered() { 0.55 } else { 0.35 };
         gradient_rrect(&painter, kr, 9.0, over(base, Color32::WHITE, hi), over(base, Color32::WHITE, 0.12));
         draw_icon(&painter, kr, Icon::Plus, if enabled { Color32::WHITE } else { TEXT_FAINT }, 11.0);
@@ -93,8 +92,7 @@ impl VoxGui {
             SlotAction::Load(k, pos) => {
                 let entry = self.vst3_list.as_ref().and_then(|l| l.get(k)).cloned();
                 if let Some(e) = entry {
-                    self.set_status(format!("{} wird geladen …", e.name), StatusKind::Info);
-                    slots.post(SlotJob::Load { path: e.path, class_name: e.class_name, pos, label: e.name });
+                    self.load_plugin(e, pos);
                 }
             }
             SlotAction::Remove(i) => slots.post(SlotJob::Unload(i)),
@@ -102,6 +100,12 @@ impl VoxGui {
             SlotAction::Bypass(i, b) => slots.set_bypass(i, b),
             SlotAction::Editor(i) => slots.post(SlotJob::OpenEditor(i)),
         }
+    }
+
+    /// Loads a VST3 plugin into the next free slot (after this frame, see `slot_action`).
+    pub(super) fn load_plugin(&mut self, e: scan::Entry, pos: SlotPos) {
+        self.set_status(format!("{} wird geladen …", e.name), StatusKind::Info);
+        self.params.slots.0.post(SlotJob::Load { path: e.path, class_name: e.class_name, pos, label: e.name });
     }
 
     /// Start of every frame: queued slot jobs (outside Windows, where the host's message loop
@@ -138,15 +142,14 @@ pub(super) fn plugin_strip(ui: &mut Ui, r: Rect, i: usize, v: &SlotView, action:
     let on = v.loaded && !v.bypass;
 
     let led = Rect::from_center_size(pos2(r.center().x, r.top() + 17.0), vec2(20.0, 14.0));
-    let lr = ui.interact(led, ui.scope_id().with(("plugin_led", i)), if v.loaded { Sense::click() } else { Sense::hover() });
-    let lr = if v.loaded { lr.on_hover_cursor(egui::CursorIcon::PointingHand) } else { lr };
+    let lr = click_area(ui, led, ("plugin_led", i), v.loaded);
     led_pill(&painter, led, on, face, v.loaded && lr.hovered());
     if lr.on_hover_text(if on { "An (Klick = Bypass)" } else { "Bypass (Klick = an)" }).clicked() {
         *action = Some(SlotAction::Bypass(i, on));
     }
 
     let body = Rect::from_min_max(pos2(r.left(), led.bottom() + 6.0), r.max);
-    let resp = ui.interact(body, ui.scope_id().with(("plugin", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = click_area(ui, body, ("plugin", i), true);
     if resp.hovered() {
         painter.rect_filled(body.shrink2(vec2(2.0, 0.0)).with_max_y(r.bottom() - 4.0), egui::CornerRadius::same(6), with_alpha(Color32::WHITE, 0.07));
     }

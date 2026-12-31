@@ -1,6 +1,6 @@
 //! The status line next to the chips and its message window.
 
-use super::widgets::spinner;
+use super::widgets::{spinner, window};
 use super::VoxGui;
 use crate::ai::AiStatus;
 use crate::theme::*;
@@ -111,11 +111,7 @@ impl VoxGui {
         let text = st.detail.clone().unwrap_or_else(|| st.text.clone());
         let col = st.kind.color();
         let mut open = true;
-        egui::Window::new("Meldung")
-            .id(egui::Id::unique("status_message"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+        window("Meldung", &mut open)
             .default_width(380.0)
             .anchor(Align2::RIGHT_TOP, vec2(-16.0, 166.0))
             .show(ctx, |ui| {

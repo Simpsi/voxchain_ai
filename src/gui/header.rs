@@ -2,6 +2,7 @@
 
 use super::status::StatusKind;
 use super::text::split_name;
+use super::widgets::click_area;
 use super::{VoxGui, CLIPBOARD_EMPTY};
 use crate::ai::{AiMode, Config};
 use crate::theme::{self, *};
@@ -34,12 +35,7 @@ impl VoxGui {
         // while Claude works, a preset or A/B switch would be overwritten by its answer
         let busy = self.job.is_running();
         let lcd_r = Rect::from_min_size(pos2(logo.right() + 18.0, r.center().y - 21.0), vec2(300.0, 42.0));
-        let resp = ui.interact(lcd_r, ui.scope_id().with("preset_lcd"), if busy { Sense::hover() } else { Sense::click() });
-        let resp = if busy {
-            resp.on_hover_text("Claude arbeitet noch…")
-        } else {
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Preset laden oder speichern")
-        };
+        let resp = click_area(ui, lcd_r, "preset_lcd", !busy).on_hover_text(if busy { "Claude arbeitet noch…" } else { "Preset laden oder speichern" });
         self.preset_lcd(&painter, lcd_r, resp.hovered() && !busy);
         if resp.clicked() {
             self.user_presets = user_presets::list();
@@ -236,7 +232,7 @@ impl VoxGui {
         });
         if has_text {
             let cr = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(22.0, 22.0));
-            let c = ui.interact(cr, ui.scope_id().with("prompt_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Leeren");
+            let c = click_area(ui, cr, "prompt_clear", true).on_hover_text("Leeren");
             draw_icon(ui.painter(), cr, Icon::Close, if c.hovered() { LCD_INK } else { LCD_DIM }, 12.0);
             if c.clicked() {
                 self.prompt.clear();
@@ -261,12 +257,7 @@ impl VoxGui {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.status_line(ui));
         });
         if let Some(p) = clicked {
-            // the prompt line keeps what the user is typing
-            if self.config.mode == AiMode::App {
-                self.copy_app_prompt(p.to_string());
-            } else {
-                self.generate(p.to_string());
-            }
+            self.send_wish(p);
         }
     }
 }
