@@ -1758,7 +1758,7 @@ impl Reverb {
         self.pre.write_block(x);
         let mut p = [0.0; CTL];
         let p = &mut p[..n];
-        if self.pre_samples.is_settled() {
+        if self.pre_samples.is_still() {
             past_lin(&self.pre, self.pre_samples.value, fresh, p);
         } else {
             for (k, p) in p.iter_mut().enumerate() {

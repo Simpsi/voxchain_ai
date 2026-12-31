@@ -901,7 +901,14 @@ impl Limiter {
 
     /// Whether nothing happens in this block: no reduction left, none coming up, nothing gliding.
     fn rests(&self, l: &[f32], r: &[f32]) -> bool {
-        let still = self.drive == self.drive_t && self.ceiling == self.ceiling_t && self.amt == if self.enabled { 1.0 } else { 0.0 };
+        let glided = |v: f32, t: f32, eps: f32| {
+            let mut next = v;
+            glide(&mut next, t, self.glide, eps);
+            next == v
+        };
+        let still = glided(self.drive, self.drive_t, 1e-6)
+            && glided(self.ceiling, self.ceiling_t, 1e-7)
+            && self.amt == if self.enabled { 1.0 } else { 0.0 };
         if !still || self.rest < self.boxb.len() {
             return false;
         }

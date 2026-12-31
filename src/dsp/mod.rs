@@ -92,11 +92,6 @@ impl Enable {
         self.idle |= off;
         off
     }
-    /// Fully on for the whole block.
-    #[inline]
-    fn on(&self) -> bool {
-        self.s.value >= 1.0 && self.s.target() >= 1.0
-    }
 }
 
 /// Runs one serial module over a block (in place) with its bypass crossfade: nothing at all while
@@ -106,13 +101,19 @@ impl Enable {
 macro_rules! stage {
     ($en:expr, $m:expr, $x:expr $(, $arg:expr)*) => {{
         let x: &mut [f32] = $x;
-        if $en.on() {
+        if $en.off() {
+        } else if $en.s.is_still() {
+            // on (the fade usually comes to rest a hair before 1)
+            let a = $en.s.value;
+            let mut dry = [0.0; BLOCK];
+            let dry = &mut dry[..x.len()];
+            dry.copy_from_slice(x);
             $m.process_block(x $(, $arg)*);
+            if a < 1.0 {
+                x.iter_mut().zip(dry).for_each(|(x, dry)| *x = *dry + (*x - *dry) * a);
+            }
         } else {
             for k in 0..x.len() {
-                if $en.off() {
-                    break;
-                }
                 let a = $en.s.next();
                 if a <= 0.0 && $en.s.target() <= 0.0 {
                     // faded out with this sample: it is dry already
@@ -807,7 +808,7 @@ impl VoxDsp {
     /// Stage 4, in place: output gain, limiter (its ceiling also holds a raised output gain),
     /// output meter, beat-fit analysis (`vin`: what `stage_in` returned).
     pub fn stage_out(&mut self, l: &mut [f32], r: &mut [f32], vin: &[f32], beat: &[f32]) {
-        if self.out_gain.is_settled() {
+        if self.out_gain.is_still() {
             let g = self.out_gain.value;
             l.iter_mut().chain(r.iter_mut()).for_each(|v| *v *= g);
         } else {

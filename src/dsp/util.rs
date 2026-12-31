@@ -59,21 +59,30 @@ impl Smooth {
 
     #[inline]
     pub fn next(&mut self) -> f32 {
-        self.value = self.target + (self.value - self.target) * self.coeff;
-        if (self.value - self.target).abs() < 1e-7 {
-            self.value = self.target;
-        }
+        self.value = self.step();
         self.value
     }
 
     #[inline]
-    pub fn is_settled(&self) -> bool {
-        self.value == self.target
+    fn step(&self) -> f32 {
+        let v = self.target + (self.value - self.target) * self.coeff;
+        if (v - self.target).abs() < 1e-7 {
+            self.target
+        } else {
+            v
+        }
+    }
+
+    /// Whether the value stands still until the next target: it is there, or as close as it gets
+    /// (just before most targets the steps get so small that they round away).
+    #[inline]
+    pub fn is_still(&self) -> bool {
+        self.step() == self.value
     }
 
     /// The next `out.len()` values.
     pub fn fill(&mut self, out: &mut [f32]) {
-        if self.is_settled() {
+        if self.is_still() {
             out.fill(self.value);
         } else {
             out.iter_mut().for_each(|v| *v = self.next());
@@ -82,7 +91,7 @@ impl Smooth {
 
     /// Multiplies a block with the smoothed value.
     pub fn apply(&mut self, x: &mut [f32]) {
-        if self.is_settled() {
+        if self.is_still() {
             let g = self.value;
             x.iter_mut().for_each(|v| *v *= g);
         } else {
