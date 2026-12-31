@@ -86,6 +86,8 @@ pub struct FxUnit {
     pos: f64,
     slice_len: f64,
     repeats: i64,
+    /// the recorded part of the slice: it starts late when the host jumps into a slice
+    from: usize,
     rec: usize,
     // tape stop
     age: f32,
@@ -153,6 +155,7 @@ impl FxUnit {
             pos: 0.0,
             slice_len: 1.0,
             repeats: 1,
+            from: 0,
             rec: 0,
             age: 0.0,
             lag: 0.0,
@@ -470,14 +473,18 @@ impl FxUnit {
         } else {
             let ends = (self.pos / edge).min((self.slice_len - self.pos) / edge).clamp(0.0, 1.0) as f32;
             if self.slice == 0 {
+                if self.rec == 0 {
+                    self.from = i;
+                }
                 if i < self.buf[0].len() {
                     self.buf[0][i] = l;
                     self.buf[1][i] = r;
                     self.rec = i + 1;
                 }
                 (l * ends, r * ends)
-            } else if i < self.rec {
-                let g = ends * (1.0 - 0.7 * c).powi(self.slice as i32);
+            } else if (self.from..self.rec).contains(&i) {
+                let start = if self.from == 0 { 1.0 } else { ((i - self.from) as f32 / edge as f32).min(1.0) };
+                let g = ends * start * (1.0 - 0.7 * c).powi(self.slice as i32);
                 (self.buf[0][i] * g, self.buf[1][i] * g)
             } else {
                 (0.0, 0.0)
@@ -489,6 +496,7 @@ impl FxUnit {
             self.slice += 1;
             if self.slice > self.repeats {
                 self.slice = 0;
+                self.rec = 0;
                 self.repeats = 1 + (self.p.amount * 6.0).round() as i64;
             }
         }
@@ -625,6 +633,33 @@ mod tests {
                 assert!((y[start + k] - x[start + k]).abs() < 1e-4, "live {start}+{k}");
                 assert!((y[start + 6000 + k] - x[start + k]).abs() < 1e-4, "repeat {start}+{k}");
             }
+        }
+    }
+
+    #[test]
+    fn stutter_never_repeats_audio_from_before_a_jump() {
+        // a loud take, then the host jumps into the middle of a slice where nothing is sung
+        let q = FxParams { beats: 1.0, amount: 1.0, color: 0.0, ..p(FxType::Stutter) };
+        for reset in [false, true] {
+            let mut fx = FxUnit::new(SR);
+            let mut run = |fx: &mut FxUnit, from: f64, level: f32| {
+                let mut peak = 0.0f32;
+                for i in 0..96_000 {
+                    if i % 64 == 0 {
+                        let at = from + i as f64 / 24_000.0;
+                        fx.set(q, 120.0, Some(SongPos { heard: at, host: at }));
+                    }
+                    let y = fx.process(level * (i as f32 * 0.1).sin(), 0.0).0;
+                    peak = peak.max(y.abs());
+                }
+                peak
+            };
+            assert!(run(&mut fx, 0.0, 0.5) > 0.4);
+            if reset {
+                fx.reset();
+            }
+            let old = run(&mut fx, 32.6, 0.0);
+            assert!(old == 0.0, "reset {reset}: old audio at {old}");
         }
     }
 
