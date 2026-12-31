@@ -4227,6 +4227,7 @@ fn trim_num(v: f32, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{AnalogType, DelayMode, DelaySync, FxRate, Slope};
 
     #[test]
     fn presets_keep_the_song() {
@@ -4338,6 +4339,37 @@ mod tests {
         let mut s = LevelWatch::default();
         feed(&mut s, -90.0, 0.0, 10.0);
         assert!(s.warning().is_none());
+    }
+
+    #[test]
+    fn dropdown_entries_fit_on_one_line() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply_visuals(&ctx);
+        let entries = [
+            Key::variants(),
+            Scale::variants(),
+            Slope::variants(),
+            AnalogType::variants(),
+            SatType::variants(),
+            DelaySync::variants(),
+            DelayMode::variants(),
+            FxType::variants(),
+            FxRate::variants(),
+        ];
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let sp = ui.spacing();
+            // the button's padding and the arrow
+            let extra = 2.0 * sp.button_padding.x + sp.icon_spacing + sp.icon_width;
+            for list in entries {
+                let room = cols(select_cols(list)) - 2.0 - extra;
+                for name in list {
+                    let w = text_width(ui.painter(), name, &font);
+                    assert!(w <= room, "{name}: {w} px, room for {room}");
+                }
+            }
+        });
     }
 
     #[test]
