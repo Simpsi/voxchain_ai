@@ -271,6 +271,11 @@ impl VoxDsp {
         self.lim.latency() + if self.tune_active { self.tuner.latency() } else { 0 }
     }
 
+    /// The part of [`latency`](Self::latency) in front of the effects.
+    pub fn latency_before_effects(&self) -> usize {
+        self.latency() - self.lim.latency()
+    }
+
     pub fn reset(&mut self) {
         self.mic.reset();
         self.gate.reset();
@@ -437,7 +442,8 @@ impl VoxDsp {
     }
 
     /// Song position of the block that comes next, in quarter notes (None: not playing);
-    /// `latency` = samples until its audio is heard. Takes effect with the next `set`.
+    /// `latency` = samples until its audio reaches the effects (what comes after them delays the
+    /// effects along with the voice). Takes effect with the next `set`.
     pub fn set_song_pos(&mut self, beats: Option<f64>, tempo: f64, latency: usize) {
         self.song = beats.filter(|b| b.is_finite()).map(|host| SongPos {
             host,
@@ -1052,6 +1058,39 @@ mod tests {
             peak = peak.max(removed[i].abs());
         }
         assert!(peak > 1e-3, "nothing removed: {peak}");
+    }
+
+    /// Tempo-synced effects sit on the song's grid in what the host plays: it takes the whole
+    /// latency off, so only the part in front of the effects may move their cycle.
+    #[test]
+    fn effects_run_on_the_song_grid() {
+        use crate::model::{FxRate, FxS, FxType};
+        let sr = 48000.0f32;
+        for tune in [false, true] {
+            let mut s = Settings::default();
+            s.eq.enabled = false;
+            s.limiter.enabled = false;
+            s.tune.enabled = tune;
+            s.fx1 = FxS { enabled: true, kind: FxType::Tremolo, rate: FxRate::Quarter, amount_pct: 100.0, color_pct: 0.0, mix_pct: 100.0 };
+            let mut dsp = VoxDsp::new(sr);
+            dsp.set(&s, 120.0);
+            dsp.settle();
+            let mut out = Vec::new();
+            for i in 0..110_000 {
+                if i % 64 == 0 {
+                    dsp.set_song_pos(Some(i as f64 / 24_000.0), 120.0, dsp.latency_before_effects());
+                    dsp.set(&s, 120.0);
+                }
+                let x = 0.2 * (i as f32 * 0.4).sin();
+                out.push(dsp.process(x, x, (0.0, 0.0)).0.abs());
+            }
+            // the tremolo is quietest at three quarters of each beat
+            let quietest = 90_000 + dsp.latency();
+            let level = |i: usize| out[i - 32..i + 32].iter().fold(0.0f32, |m, v| m.max(*v));
+            let edge = |step: i64| (0..12_000i64).find(|k| level((quietest as i64 + k * step) as usize) > 0.05).unwrap();
+            let off = (edge(1) - edge(-1)) as f32 / 2.0 / 48.0;
+            assert!(off.abs() < 0.3, "tune {tune}: {off} ms off the beat");
+        }
     }
 
     #[test]

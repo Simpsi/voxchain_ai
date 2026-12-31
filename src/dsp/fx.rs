@@ -16,7 +16,7 @@ const CTL: u32 = 16;
 /// Song position in quarter notes while the host plays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SongPos {
-    /// of the audio that arrives at the host's output now (latency taken off)
+    /// of the audio that reaches the effects now (the latency in front of them taken off)
     pub heard: f64,
     /// the host's position: automation (an effect switched on) belongs to this one
     pub host: f64,

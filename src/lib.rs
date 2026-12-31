@@ -398,7 +398,8 @@ impl Plugin for VoxChain {
         let sc = &mut *self.scratch;
         let scope_on = self.editor_state.is_open();
 
-        let fx_lag = total_latency(dsp, &slots) as usize;
+        // what lies in front of the effects (limiter and Post slots come after them)
+        let fx_lag = dsp.latency_before_effects() + slots.latency_before(host::SlotPos::Post) as usize;
         let mut start = 0;
         while start < n {
             let end = (start + BLOCK).min(n);

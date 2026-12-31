@@ -414,6 +414,15 @@ impl HostSlots {
             .sum()
     }
 
+    /// The part of [`latency`](Self::latency) that lies in front of the slots at `pos`.
+    pub fn latency_before(&self, pos: SlotPos) -> u32 {
+        self.slots
+            .iter()
+            .filter(|s| s.loaded.load(Ordering::Acquire) && s.pos.load(Ordering::Relaxed) < pos as u8)
+            .map(|s| s.latency.load(Ordering::Relaxed))
+            .sum()
+    }
+
     /// Host reset: the hosted plugins forget their audio (reverb tails, delays). Never blocks.
     pub fn reset(&self) {
         for slot in &self.slots {
@@ -1210,6 +1219,18 @@ mod tests {
         assert!(!slots.view(0).used && !slots.pending());
         slots.configure(48000.0);
         assert!(slots.exclusive().is_some());
+    }
+
+    #[test]
+    fn latency_before_a_position() {
+        let slots = HostSlots::default();
+        for (i, (pos, lat)) in [(SlotPos::Post, 2048), (SlotPos::Pre, 100), (SlotPos::Mid, 30)].into_iter().enumerate() {
+            slots.slots[i].pos.store(pos as u8, Ordering::Relaxed);
+            slots.slots[i].latency.store(lat, Ordering::Relaxed);
+            slots.slots[i].loaded.store(true, Ordering::Release);
+        }
+        assert_eq!(slots.latency(), 2178);
+        assert_eq!(SlotPos::ALL.map(|p| slots.latency_before(p)), [0, 100, 130]);
     }
 
     #[test]
