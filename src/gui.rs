@@ -463,6 +463,8 @@ struct Snap {
     settings: Settings,
     name: String,
     explanation: String,
+    /// web pages the AI used for it
+    sources: Vec<(String, String)>,
     external: Vec<ExternalStep>,
     /// what it was loaded as (reference for the "modified" mark), if known
     base: Option<Settings>,
@@ -558,6 +560,8 @@ pub struct VoxGui {
     applied: Option<Applied>,
     /// reference for the "modified" mark of the other A/B side
     ab_other_base: Option<Settings>,
+    /// web pages the AI used for the other A/B side
+    ab_other_sources: Vec<(String, String)>,
     geom: Arc<WindowGeom>,
     /// last process() count seen and when it changed (the host may stop calling process)
     tick_seen: (u32, Instant),
@@ -670,6 +674,7 @@ impl VoxGui {
             redo: Vec::new(),
             applied: None,
             ab_other_base: None,
+            ab_other_sources: Vec::new(),
             geom,
             tick_seen: (0, Instant::now()),
             show_settings: false,
@@ -942,7 +947,14 @@ impl VoxGui {
     fn snap(&self) -> Snap {
         let settings = self.live_settings();
         let ai = self.params.ai.read();
-        Snap { settings, name: ai.chain_name.clone(), explanation: ai.explanation.clone(), external: ai.external.clone(), base: self.baseline() }
+        Snap {
+            settings,
+            name: ai.chain_name.clone(),
+            explanation: ai.explanation.clone(),
+            sources: ai.sources.clone(),
+            external: ai.external.clone(),
+            base: self.baseline(),
+        }
     }
 
     /// Sends settings to the host and remembers them until the parameters report them.
@@ -1037,6 +1049,7 @@ impl VoxGui {
         let mut ai = self.params.ai.write();
         ai.chain_name = s.name.clone();
         ai.explanation = s.explanation.clone();
+        ai.sources = s.sources.clone();
         ai.external = s.external.clone();
     }
 
@@ -1095,6 +1108,9 @@ impl VoxGui {
             ai.chain_name = o.chain_name;
             ai.explanation = o.explanation;
             ai.external = o.external;
+            std::mem::swap(&mut ai.sources, &mut self.ab_other_sources);
+        } else {
+            self.ab_other_sources = ai.sources.clone();
         }
         ai.ab_other = Some(cur);
         ai.ab_b = !ai.ab_b;
@@ -1113,6 +1129,7 @@ impl VoxGui {
         self.ab_other_base = self.baseline();
         let mut ai = self.params.ai.write();
         ai.ab_other = Some(cur);
+        self.ab_other_sources = ai.sources.clone();
         let (from, to) = if ai.ab_b { ("B", "A") } else { ("A", "B") };
         drop(ai);
         self.set_status(format!("{from} nach {to} kopiert"), StatusKind::Info);
