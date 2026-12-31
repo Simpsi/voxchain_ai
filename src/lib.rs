@@ -140,11 +140,12 @@ struct Scratch {
     l: [f32; BLOCK],
     r: [f32; BLOCK],
     beat: [(f32, f32); BLOCK],
+    /// the beat in mono
+    beat_m: [f32; BLOCK],
     /// pitch of the tuned vocal per sample, from the mono stage to the stereo stage
     voice: [Voice; BLOCK],
-    /// mono output and beat for the spectrum
+    /// mono output for the spectrum
     scope_v: [f32; BLOCK],
-    scope_b: [f32; BLOCK],
 }
 
 impl Default for Scratch {
@@ -155,9 +156,9 @@ impl Default for Scratch {
             l: [0.0; BLOCK],
             r: [0.0; BLOCK],
             beat: [(0.0, 0.0); BLOCK],
+            beat_m: [0.0; BLOCK],
             voice: [Voice::default(); BLOCK],
             scope_v: [0.0; BLOCK],
-            scope_b: [0.0; BLOCK],
         }
     }
 }
@@ -205,7 +206,7 @@ impl Default for VoxChain {
     }
 }
 
-pub(crate) const BLOCK: usize = 64;
+pub(crate) use dsp::BLOCK;
 
 /// Mono slot positions: the vocal goes in on both channels and comes back summed.
 fn run_mono_slots(slots: &host::HostSlots, pos: host::SlotPos, sc: &mut Scratch, len: usize, t: &host::Transport, offset: usize) {
@@ -431,49 +432,43 @@ impl Plugin for VoxChain {
                     self.test_audio.1 = (self.test_audio.1 + 1) % self.test_audio.0.len();
                     (v, v, (b, b))
                 };
+                (sc.l[k], sc.r[k]) = (l, r);
                 // a broken host sample must not reach the meters, the spectrum or the analysis
-                sc.beat[k] = if b.0.is_finite() && b.1.is_finite() { b } else { (0.0, 0.0) };
-                sc.vin[k] = dsp.stage_in(l, r, sc.beat[k]);
+                sc.beat[k] = dsp::clean_beat(b);
+                sc.beat_m[k] = 0.5 * (sc.beat[k].0 + sc.beat[k].1);
             }
+            dsp.stage_in(&sc.l[..len], &sc.r[..len], &sc.beat_m[..len], &mut sc.vin[..len]);
             sc.mono[..len].copy_from_slice(&sc.vin[..len]);
             run_mono_slots(&slots, host::SlotPos::Pre, sc, len, &host_t, start);
 
-            // 2) gate … tone (the beat for auto-level, already sanitised above)
-            for k in 0..len {
-                let (x, voice) = dsp.stage_mono(sc.mono[k], 0.5 * (sc.beat[k].0 + sc.beat[k].1));
-                sc.mono[k] = x;
-                sc.voice[k] = voice;
-            }
+            // 2) gate … tone
+            dsp.stage_mono(&mut sc.mono[..len], &sc.beat_m[..len], &mut sc.voice[..len]);
             run_mono_slots(&slots, host::SlotPos::Mid, sc, len, &host_t, start);
 
             // 3) stack, double, delay, reverb
-            for k in 0..len {
-                let (l, r) = dsp.stage_space(sc.mono[k], sc.voice[k]);
-                sc.l[k] = l;
-                sc.r[k] = r;
-            }
+            dsp.stage_space(&sc.mono[..len], &sc.voice[..len], &mut sc.l[..len], &mut sc.r[..len]);
             if slots.runs_at(host::SlotPos::Post) {
                 slots.process(host::SlotPos::Post, &mut sc.l[..len], &mut sc.r[..len], &host_t, start);
             }
 
             // 4) limiter, output
-            for k in 0..len {
-                #[allow(unused_mut)]
-                let (mut ol, mut or) = dsp.stage_out(sc.l[k], sc.r[k], sc.vin[k], sc.beat[k]);
-                #[cfg(feature = "test-hooks")]
-                if self.beat_thru {
-                    ol += sc.beat[k].0;
-                    or += sc.beat[k].1;
+            dsp.stage_out(&mut sc.l[..len], &mut sc.r[..len], &sc.vin[..len], &sc.beat_m[..len]);
+            #[cfg(feature = "test-hooks")]
+            if self.beat_thru {
+                for k in 0..len {
+                    sc.l[k] += sc.beat[k].0;
+                    sc.r[k] += sc.beat[k].1;
                 }
-                channels[0][start + k] = ol;
-                if n_ch > 1 {
-                    channels[1][start + k] = or;
-                }
-                sc.scope_v[k] = 0.5 * (ol + or);
-                sc.scope_b[k] = 0.5 * (sc.beat[k].0 + sc.beat[k].1);
+            }
+            channels[0][start..end].copy_from_slice(&sc.l[..len]);
+            if n_ch > 1 {
+                channels[1][start..end].copy_from_slice(&sc.r[..len]);
             }
             if scope_on {
-                self.shared.scope.push(&sc.scope_v[..len], &sc.scope_b[..len]);
+                for (v, (l, r)) in sc.scope_v.iter_mut().zip(sc.l.iter().zip(&sc.r)) {
+                    *v = 0.5 * (l + r);
+                }
+                self.shared.scope.push(&sc.scope_v[..len], &sc.beat_m[..len]);
             }
             start = end;
         }

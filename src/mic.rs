@@ -276,8 +276,16 @@ impl MicStage {
         self.reset();
     }
 
+    /// A block, in place. Costs nothing while there is no profile.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        if !self.cur.on && self.cur == self.want {
+            return;
+        }
+        x.iter_mut().for_each(|x| *x = self.process(*x));
+    }
+
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    fn process(&mut self, x: f32) -> f32 {
         if self.cur != self.want {
             self.env -= self.step;
             if self.env <= 0.0 {

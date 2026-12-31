@@ -121,6 +121,11 @@ impl Gate {
         }
     }
 
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
+    }
+
     /// Gate plus de-breath reduction in dB (<= 0).
     pub fn gain_reduction_db(&self) -> f32 {
         gain_to_db(self.gain * self.breath.gain).min(0.0)
@@ -405,6 +410,11 @@ impl DeEsser {
         low + g * high
     }
 
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
+    }
+
     /// Current reduction of the sibilance band in dB (<= 0). Also meant for
     /// `ToneEq::set_air_duck`, so the air exciter backs off while esses are tamed.
     pub fn gain_reduction_db(&self) -> f32 {
@@ -565,6 +575,11 @@ impl Compressor {
         }
         let wet = x * db_to_gain(self.y + self.makeup_db);
         x + (wet - x) * self.mix
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
     }
 
     pub fn gain_reduction_db(&self) -> f32 {
@@ -859,6 +874,13 @@ impl Limiter {
         }
     }
 
+    /// A block, in place.
+    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
+        for (l, r) in l.iter_mut().zip(r) {
+            (*l, *r) = self.process(*l, *r);
+        }
+    }
+
     pub fn gain_reduction_db(&self) -> f32 {
         gain_to_db(self.last_gain).min(0.0)
     }
@@ -978,6 +1000,11 @@ impl Rider {
         }
         self.g += self.g_step;
         x * self.g
+    }
+
+    /// A block of the vocal, in place, with the beat.
+    pub fn process_block(&mut self, x: &mut [f32], beat: &[f32]) {
+        x.iter_mut().zip(beat).for_each(|(x, &b)| *x = self.process(*x, b));
     }
 
     fn control(&mut self) {
@@ -1139,6 +1166,11 @@ impl Suppressor {
         } else {
             x
         }
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
     }
 
     fn update(&mut self) {

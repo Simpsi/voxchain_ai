@@ -27,7 +27,7 @@ use mix::MixAnalyzer;
 use pitch::{nearest_note, scale_mask};
 use tune::Tuner;
 use space::{Doubler, Ducker, Reverb, StackLayer, StackSettings, Stacker, StereoDelay, ThrowSend};
-use util::{db_to_gain, Smooth};
+use util::{db_to_gain, peak, Smooth};
 
 /// Values the GUI shows (copied to atomics by the plugin after each buffer).
 #[derive(Clone, Copy, Debug, Default)]
@@ -65,6 +65,9 @@ impl Default for Voice {
     }
 }
 
+/// Longest block the stage functions take.
+pub const BLOCK: usize = 64;
+
 /// Serial-module bypass crossfade.
 struct Enable {
     s: Smooth,
@@ -82,37 +85,47 @@ impl Enable {
     fn set(&mut self, on: bool) {
         self.s.set_target(if on { 1.0 } else { 0.0 });
     }
-    /// None when fully bypassed (skip processing), else the wet amount and whether the module
-    /// resumes after a full bypass (it should forget what it held from before).
+    /// Fully off for the whole block (the target only changes between blocks).
     #[inline]
-    fn amount(&mut self) -> Option<(f32, bool)> {
-        let v = self.s.next();
-        if v <= 0.0 && self.s.target() <= 0.0 {
-            self.idle = true;
-            None
-        } else {
-            Some((v, std::mem::take(&mut self.idle)))
-        }
+    fn off(&mut self) -> bool {
+        let off = self.s.value <= 0.0 && self.s.target() <= 0.0;
+        self.idle |= off;
+        off
+    }
+    /// Fully on for the whole block.
+    #[inline]
+    fn on(&self) -> bool {
+        self.s.value >= 1.0 && self.s.target() >= 1.0
     }
 }
 
-/// Runs one serial module with its bypass crossfade; a module that comes back from a full bypass
-/// starts from a clean state (no old envelope, filter memory or gain reduction). Extra arguments
-/// go to the module's `process` after the sample.
+/// Runs one serial module over a block (in place) with its bypass crossfade: nothing at all while
+/// it is off. A module that comes back from a full bypass starts from a clean state (no old
+/// envelope, filter memory or gain reduction). Extra arguments (one value per sample) go to the
+/// module's `process_block` after the samples.
 macro_rules! stage {
     ($en:expr, $m:expr, $x:expr $(, $arg:expr)*) => {{
-        let x: f32 = $x;
-        match $en.amount() {
-            None => x,
-            Some((a, resume)) => {
-                if resume {
+        let x: &mut [f32] = $x;
+        if $en.on() {
+            $m.process_block(x $(, $arg)*);
+        } else {
+            for k in 0..x.len() {
+                if $en.off() {
+                    break;
+                }
+                let a = $en.s.next();
+                if a <= 0.0 && $en.s.target() <= 0.0 {
+                    // faded out with this sample: it is dry already
+                    $en.idle = true;
+                    break;
+                }
+                if std::mem::take(&mut $en.idle) {
                     $m.reset();
                 }
-                let y = $m.process(x $(, $arg)*);
-                if a >= 1.0 {
-                    y
-                } else {
-                    x + (y - x) * a
+                let dry = x[k];
+                $m.process_block(&mut x[k..=k] $(, &$arg[k..=k])*);
+                if a < 1.0 {
+                    x[k] = dry + (x[k] - dry) * a;
                 }
             }
         }
@@ -121,7 +134,7 @@ macro_rules! stage {
 
 /// A sidechain sample pair the host may have filled with garbage (NaN/Inf) -> silence.
 #[inline]
-fn clean_beat(beat: (f32, f32)) -> (f32, f32) {
+pub(crate) fn clean_beat(beat: (f32, f32)) -> (f32, f32) {
     if beat.0.is_finite() && beat.1.is_finite() {
         beat
     } else {
@@ -561,83 +574,120 @@ impl VoxDsp {
         }
     }
 
-    /// Processes one stereo sample. `beat` is the (optional) sidechain input.
-    #[inline]
-    /// The whole chain for one sample (no plugin slots). Same as running the four stages.
+    /// The whole chain for one sample (no plugin slots): the four stages with blocks of one.
+    /// `beat` is the (optional) sidechain input.
     pub fn process(&mut self, l: f32, r: f32, beat: (f32, f32)) -> (f32, f32) {
-        let vin = self.stage_in(l, r, beat);
         let b = clean_beat(beat);
-        let (x, voice) = self.stage_mono(vin, 0.5 * (b.0 + b.1));
-        let (sl, sr) = self.stage_space(x, voice);
-        self.stage_out(sl, sr, vin, beat)
+        let beat = [0.5 * (b.0 + b.1)];
+        let (mut vin, mut voice) = ([0.0], [Voice::default()]);
+        self.stage_in(&[l], &[r], &beat, &mut vin);
+        let mut x = vin;
+        self.stage_mono(&mut x, &beat, &mut voice);
+        let (mut l, mut r) = ([0.0], [0.0]);
+        self.stage_space(&x, &voice, &mut l, &mut r);
+        self.stage_out(&mut l, &mut r, &vin, &beat);
+        (l[0], r[0])
     }
 
-    /// Stage 1: input gain, input/beat meters, analysis. Returns the mono vocal ("Pre" slots follow).
-    pub fn stage_in(&mut self, l: f32, r: f32, beat: (f32, f32)) -> f32 {
+    /// Stage 1: input gain, input/beat meters, analysis. Writes the mono vocal ("Pre" slots
+    /// follow) to `vin`. `beat` is the mono sidechain, without NaN/Inf (as in the other stages).
+    /// Blocks hold at most [`BLOCK`] samples; settings only change between them.
+    pub fn stage_in(&mut self, l: &[f32], r: &[f32], beat: &[f32], vin: &mut [f32]) {
         // never let a broken host sample (NaN/Inf) into the filter states
-        let x = 0.5 * (l + r);
-        let x = if x.is_finite() { x } else { 0.0 };
-        let beat = clean_beat(beat);
-        let vin = self.mic.process(x) * self.in_gain.next();
-        self.mix.correlate(x, 0.5 * (beat.0 + beat.1));
-        self.meters.in_peak = self.meters.in_peak.max(vin.abs());
-        let beat_mono = 0.5 * (beat.0 + beat.1);
-        self.meters.beat_peak = self.meters.beat_peak.max(beat_mono.abs());
-        if self.analyzer.active {
-            self.analyzer.push(vin);
+        for ((v, l), r) in vin.iter_mut().zip(l).zip(r) {
+            let x = 0.5 * (l + r);
+            *v = if x.is_finite() { x } else { 0.0 };
         }
-        vin
+        if self.mix.active {
+            vin.iter().zip(beat).for_each(|(&x, &b)| self.mix.correlate(x, b));
+        }
+        self.mic.process_block(vin);
+        self.in_gain.apply(vin);
+        self.meters.in_peak = peak(self.meters.in_peak, vin);
+        self.meters.beat_peak = peak(self.meters.beat_peak, beat);
+        if self.analyzer.active {
+            vin.iter().for_each(|&v| self.analyzer.push(v));
+        }
     }
 
-    /// Stage 2: gate, tune, EQ, de-esser, auto-level, compressors, saturation, tone, resonance suppressor ("Mid" slots
-    /// follow). `beat` is the mono sidechain (auto-level's beat follow). Also returns the pitch of
-    /// the tuned vocal for the stack layers in `stage_space`.
-    pub fn stage_mono(&mut self, mut x: f32, beat: f32) -> (f32, Voice) {
-        x = stage!(self.en_gate, self.gate, x);
+    /// Whether the stack runs in this block (it then needs the pitch of the tuned vocal).
+    fn stack_runs(&self) -> bool {
+        self.stack_on || self.stacker.is_active()
+    }
 
-        // tune: hard switch with a 4 ms fade out/in
-        if self.tune_want != self.tune_active {
-            self.tune_fade -= 1.0 / (0.004 * self.sr);
-            if self.tune_fade <= 0.0 {
-                self.tune_fade = 0.0;
-                self.tune_active = self.tune_want;
-                self.tuner.reset();
-            }
-        } else if self.tune_fade < 1.0 {
-            self.tune_fade = (self.tune_fade + 1.0 / (0.004 * self.sr)).min(1.0);
-        }
-        if self.tune_active {
-            x = self.tuner.process(x);
-        }
-        x *= self.tune_fade;
-        // the stack only needs the pitch while it runs (and Tune is the only source of it)
-        let voice = if self.tune_active && (self.stack_on || self.stacker.is_active()) {
-            let o = self.tuner.output_info();
-            Voice { period: if o.voiced { Some(o.period) } else { None }, voiced: o.voiced }
-        } else {
-            Voice::default()
-        };
-
-        x = stage!(self.en_eq, self.eq, x);
-        x = stage!(self.en_ds, self.ds, x);
-        x = stage!(self.en_lvl, self.rider, x, beat);
-        x = stage!(self.en_c1, self.c1, x);
-        x = stage!(self.en_c2, self.c2, x);
-        x = stage!(self.en_sat, self.sat, x);
-        x = stage!(self.en_tone, self.tone, x);
-        let y = stage!(self.en_smooth, self.smooth, x);
+    /// Stage 2: gate, tune, EQ, de-esser, auto-level, compressors, saturation, tone, resonance
+    /// suppressor ("Mid" slots follow), in place. `beat` is for auto-level's beat follow. While
+    /// the stack runs, `voice` gets the pitch of the tuned vocal for `stage_space`.
+    pub fn stage_mono(&mut self, x: &mut [f32], beat: &[f32], voice: &mut [Voice]) {
+        stage!(self.en_gate, self.gate, x);
+        self.tune(x, voice);
+        stage!(self.en_eq, self.eq, x);
+        stage!(self.en_ds, self.ds, x);
+        stage!(self.en_lvl, self.rider, x, beat);
+        stage!(self.en_c1, self.c1, x);
+        stage!(self.en_c2, self.c2, x);
+        stage!(self.en_sat, self.sat, x);
+        stage!(self.en_tone, self.tone, x);
         let to = if self.sm_listen && !self.mix.active { 1.0 } else { 0.0 };
         if self.sm_listen_mix == to && to == 0.0 {
-            return (y, voice);
+            stage!(self.en_smooth, self.smooth, x);
+            return;
         }
-        self.sm_listen_mix += (to - self.sm_listen_mix) * 0.005;
-        if (self.sm_listen_mix - to).abs() < 1e-4 {
-            self.sm_listen_mix = to;
+        let mut kept = [0.0; BLOCK];
+        let kept = &mut kept[..x.len()];
+        kept.copy_from_slice(x);
+        stage!(self.en_smooth, self.smooth, kept);
+        for (x, &y) in x.iter_mut().zip(kept.iter()) {
+            if self.sm_listen_mix != to || to != 0.0 {
+                self.sm_listen_mix += (to - self.sm_listen_mix) * 0.005;
+                if (self.sm_listen_mix - to).abs() < 1e-4 {
+                    self.sm_listen_mix = to;
+                }
+                *x = y + (*x - y - y) * self.sm_listen_mix;
+            } else {
+                *x = y;
+            }
         }
-        (y + (x - y - y) * self.sm_listen_mix, voice)
     }
 
-    /// Stage 3: stack, double, delay, reverb -> stereo ("Post" slots follow).
+    /// Tune: a hard switch with a 4 ms fade out/in.
+    fn tune(&mut self, x: &mut [f32], voice: &mut [Voice]) {
+        // the stack only needs the pitch while it runs (and Tune is the only source of it)
+        let stack = self.stack_runs();
+        let steady = self.tune_want == self.tune_active && self.tune_fade >= 1.0;
+        if steady && !self.tune_active {
+            if stack {
+                voice.fill(Voice::default());
+            }
+            return;
+        }
+        for (x, voice) in x.iter_mut().zip(voice) {
+            if self.tune_want != self.tune_active {
+                self.tune_fade -= 1.0 / (0.004 * self.sr);
+                if self.tune_fade <= 0.0 {
+                    self.tune_fade = 0.0;
+                    self.tune_active = self.tune_want;
+                    self.tuner.reset();
+                }
+            } else if self.tune_fade < 1.0 {
+                self.tune_fade = (self.tune_fade + 1.0 / (0.004 * self.sr)).min(1.0);
+            }
+            if self.tune_active {
+                *x = self.tuner.process(*x);
+            }
+            *x *= self.tune_fade;
+            if stack {
+                *voice = if self.tune_active {
+                    let o = self.tuner.output_info();
+                    Voice { period: if o.voiced { Some(o.period) } else { None }, voiced: o.voiced }
+                } else {
+                    Voice::default()
+                };
+            }
+        }
+    }
+
+    /// Stage 3: stack, double, effects, delay, reverb -> stereo ("Post" slots follow).
     /// Effects that are off and faded out are skipped; their buffers are cleared once so they
     /// restart clean (no stale echoes) when switched on again.
     ///
@@ -645,42 +695,40 @@ impl VoxDsp {
     /// and its latency apply to them too) and are added in stereo next to the doubled vocal; their
     /// mono sum also feeds delay and reverb. They skip the doubler: it puts its input in the
     /// centre, which would fold the layers' panning, and they carry their own drift and spread.
-    pub fn stage_space(&mut self, x: f32, voice: Voice) -> (f32, f32) {
-        let stack = if self.stack_on || self.stacker.is_active() {
-            if std::mem::take(&mut self.stack_idle) {
-                // nothing was written while it was off: forget the old audio
-                self.stacker.reset();
-            }
-            Some(self.stacker.process(x, voice.period, voice.voiced))
-        } else {
-            self.stack_idle = true;
-            None
-        };
-        let (mut ol, mut or) = if self.dbl.is_active() {
+    pub fn stage_space(&mut self, x: &[f32], voice: &[Voice], l: &mut [f32], r: &mut [f32]) {
+        // what fades out drops out at an exact sample: go one by one until it has
+        let n = x.len();
+        let step = if self.space_fades_out(n) { 1 } else { n.max(1) };
+        for a in (0..n).step_by(step) {
+            let k = a..(a + step).min(n);
+            self.space_block(&x[k.clone()], &voice[k.clone()], &mut l[k.clone()], &mut r[k]);
+        }
+    }
+
+    fn space_fades_out(&self, n: usize) -> bool {
+        (!self.stack_on && self.stacker.is_active())
+            || self.dbl.fades_out()
+            || self.fx.iter().any(|u| u.fades_out())
+            || self.delay.fades_out()
+            || self.reverb.fades_out()
+            || self.throw_send.fades_out(n)
+    }
+
+    /// `stage_space` for a block in which every effect is either running or off throughout.
+    fn space_block(&mut self, x: &[f32], voice: &[Voice], ol: &mut [f32], or: &mut [f32]) {
+        let n = x.len();
+        if self.dbl.is_active() {
             self.dbl_idle = false;
-            self.dbl.process(x)
+            self.dbl.process_block(x, ol, or);
         } else {
             if !self.dbl_idle {
                 self.dbl.reset();
                 self.dbl_idle = true;
             }
-            (x, x)
-        };
-        // dry vocal for the ducking, vocal + layers into the effects
-        let mut fx = x;
-        if let Some((sl, sr)) = stack {
-            ol += sl;
-            or += sr;
-            fx += 0.5 * (sl + sr);
+            ol.copy_from_slice(x);
+            or.copy_from_slice(x);
         }
-        for unit in self.fx.iter_mut().filter(|u| u.is_active()) {
-            let before = 0.5 * (ol + or);
-            (ol, or) = unit.process(ol, or);
-            // echoes and reverb hear the effect too
-            fx += 0.5 * (ol + or) - before;
-        }
-        let dly = self.delay.is_active();
-        let rev = self.reverb.is_active();
+        let (dly, rev, throw) = (self.delay.is_active(), self.reverb.is_active(), self.throw_send.is_active());
         if !dly && !self.dly_idle {
             self.delay.reset();
             self.dly_idle = true;
@@ -689,42 +737,93 @@ impl VoxDsp {
             self.reverb.reset();
             self.rev_idle = true;
         }
-        let throw = self.throw_send.is_active();
-        if !dly && !rev && !throw {
-            return (ol, or);
+        let stack = self.stack_runs();
+        self.stack_idle |= !stack;
+        if !stack && !dly && !rev && !throw && !self.fx.iter().any(|u| u.is_active()) {
+            return;
         }
-        let presence = self.ducker.process(x);
-        let (mut dl, mut dr) = if dly {
+        // dry vocal for the ducking, vocal + layers into the effects
+        let mut fx = [0.0; BLOCK];
+        let fx = &mut fx[..n];
+        fx.copy_from_slice(x);
+        let (mut a, mut b) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (a, b) = (&mut a[..n], &mut b[..n]);
+        if stack {
+            if std::mem::take(&mut self.stack_idle) {
+                // nothing was written while it was off: forget the old audio
+                self.stacker.reset();
+            }
+            self.stacker.process_block(x, voice, a, b);
+            for k in 0..n {
+                ol[k] += a[k];
+                or[k] += b[k];
+                fx[k] += 0.5 * (a[k] + b[k]);
+            }
+        }
+        for unit in self.fx.iter_mut().filter(|u| u.is_active()) {
+            for k in 0..n {
+                a[k] = 0.5 * (ol[k] + or[k]);
+            }
+            unit.process_block(ol, or);
+            // echoes and reverb hear the effect too
+            for k in 0..n {
+                fx[k] += 0.5 * (ol[k] + or[k]) - a[k];
+            }
+        }
+        if !dly && !rev && !throw {
+            return;
+        }
+        let mut presence = [0.0; BLOCK];
+        let presence = &mut presence[..n];
+        self.ducker.process_block(x, presence);
+        // the echoes, then the reverb of vocal and echoes
+        if dly {
             self.dly_idle = false;
-            self.delay.process(fx, presence)
+            self.delay.process_block(fx, presence, a, b);
         } else {
-            (0.0, 0.0)
-        };
+            a.fill(0.0);
+            b.fill(0.0);
+        }
         if throw {
-            let (tl, tr) = self.throw_send.process(fx);
-            dl += tl;
-            dr += tr;
+            for k in 0..n {
+                let (tl, tr) = self.throw_send.process(fx[k]);
+                a[k] += tl;
+                b[k] += tr;
+            }
         }
         if rev {
             self.rev_idle = false;
-            let (rl, rr) = self.reverb.process(fx + 0.35 * (dl + dr), presence);
-            ol += rl;
-            or += rr;
+            for k in 0..n {
+                fx[k] += 0.35 * (a[k] + b[k]);
+            }
+            self.reverb.process_block(fx, presence, ol, or);
         }
-        (ol + dl, or + dr)
+        for k in 0..n {
+            ol[k] += a[k];
+            or[k] += b[k];
+        }
     }
 
-    /// Stage 4: output gain, limiter (its ceiling also holds a raised output gain), output
-    /// meter, beat-fit analysis.
-    pub fn stage_out(&mut self, l: f32, r: f32, vin: f32, beat: (f32, f32)) -> (f32, f32) {
-        let g = self.out_gain.next();
-        let (ol, or) = self.lim.process(l * g, r * g);
-        self.meters.out_peak = self.meters.out_peak.max(ol.abs().max(or.abs()));
-        if self.mix.active {
-            let beat = clean_beat(beat);
-            self.mix.push_frame(vin, 0.5 * (ol + or), 0.5 * (beat.0 + beat.1));
+    /// Stage 4, in place: output gain, limiter (its ceiling also holds a raised output gain),
+    /// output meter, beat-fit analysis (`vin`: what `stage_in` returned).
+    pub fn stage_out(&mut self, l: &mut [f32], r: &mut [f32], vin: &[f32], beat: &[f32]) {
+        if self.out_gain.is_settled() {
+            let g = self.out_gain.value;
+            l.iter_mut().chain(r.iter_mut()).for_each(|v| *v *= g);
+        } else {
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                let g = self.out_gain.next();
+                *l *= g;
+                *r *= g;
+            }
         }
-        (ol, or)
+        self.lim.process_block(l, r);
+        self.meters.out_peak = peak(peak(self.meters.out_peak, l), r);
+        if self.mix.active {
+            for k in 0..l.len() {
+                self.mix.push_frame(vin[k], 0.5 * (l[k] + r[k]), beat[k]);
+            }
+        }
     }
 
     /// Updates gain reduction meters (call once per buffer).
@@ -751,6 +850,13 @@ impl VoxDsp {
 mod tests {
     use super::*;
     use crate::model::Settings;
+
+    /// One sample through the mono stage.
+    fn mono(dsp: &mut VoxDsp, x: f32) -> f32 {
+        let mut x = [x];
+        dsp.stage_mono(&mut x, &[0.0], &mut [Voice::default()]);
+        x[0]
+    }
 
     #[test]
     fn full_chain_is_stable_and_finite() {
@@ -815,7 +921,7 @@ mod tests {
         dsp.settle();
         assert_eq!(dsp.latency(), dsp.pending_latency());
         // and the first samples are not faded in from silence
-        let y = dsp.stage_mono(0.5, 0.0).0;
+        let y = mono(&mut dsp, 0.5);
         assert!(y.is_finite());
     }
 
@@ -830,18 +936,18 @@ mod tests {
         dsp.set(&s, 120.0);
         // loud signal: the compressor clamps down
         for i in 0..24000 {
-            dsp.stage_mono(0.9 * (i as f32 * 0.07).sin(), 0.0);
+            mono(&mut dsp, 0.9 * (i as f32 * 0.07).sin());
         }
         assert!(dsp.c1.gain_reduction_db() < -6.0);
         // off long enough to fade out completely (the 8 ms fade settles after ~130 ms), then on
         s.comp1.enabled = false;
         dsp.set(&s, 120.0);
         for _ in 0..12000 {
-            dsp.stage_mono(0.0, 0.0);
+            mono(&mut dsp, 0.0);
         }
         s.comp1.enabled = true;
         dsp.set(&s, 120.0);
-        dsp.stage_mono(0.0, 0.0);
+        mono(&mut dsp, 0.0);
         assert!(dsp.c1.gain_reduction_db() > -0.5, "old gain reduction kept: {}", dsp.c1.gain_reduction_db());
     }
 

@@ -6,6 +6,7 @@
 //! data returns silence, exactly as if the buffer had been cleared.
 
 use super::biquad::{Biquad, Coeffs};
+use super::Voice;
 use super::util::{db_to_gain, sanitize, tc_coeff, DelayLine, Rng, Smooth};
 use std::f32::consts::{LN_10, LN_2, PI, SQRT_2, TAU};
 
@@ -376,6 +377,11 @@ impl Doubler {
         self.amount.target() > 0.0 || self.amount.value > 0.0
     }
 
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.amount.target() <= 0.0
+    }
+
     /// Returns (left, right) including the dry signal in the centre.
     #[inline]
     pub fn process(&mut self, x: f32) -> (f32, f32) {
@@ -395,6 +401,13 @@ impl Doubler {
         let l = self.lp1 * (1.0 + w) * 0.5 + self.lp2 * (1.0 - w) * 0.5;
         let r = self.lp2 * (1.0 + w) * 0.5 + self.lp1 * (1.0 - w) * 0.5;
         (x + l * g, x + r * g)
+    }
+
+    /// A block of the vocal; the stereo result (dry included) goes to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], l: &mut [f32], r: &mut [f32]) {
+        for ((&x, l), r) in x.iter().zip(l).zip(r) {
+            (*l, *r) = self.process(x);
+        }
     }
 }
 
@@ -685,6 +698,13 @@ impl Stacker {
         let g = self.duck;
         (self.filt.process(0, l) * g, self.filt.process(1, r) * g)
     }
+
+    /// A block; the layers (no dry) go to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], voice: &[Voice], l: &mut [f32], r: &mut [f32]) {
+        for (((&x, v), l), r) in x.iter().zip(voice).zip(l).zip(r) {
+            (*l, *r) = self.process(x, v.period, v.voiced);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -739,6 +759,11 @@ impl Ducker {
             self.update();
         }
         self.presence
+    }
+
+    /// A block of the dry signal; the presence per sample goes to `out`.
+    pub fn process_block(&mut self, x: &[f32], out: &mut [f32]) {
+        x.iter().zip(out).for_each(|(&x, p)| *p = self.process(x));
     }
 
     fn update(&mut self) {
@@ -1008,6 +1033,11 @@ impl StereoDelay {
         self.mix.target() > 0.0 || self.mix.value > 0.0
     }
 
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.mix.target() <= 0.0
+    }
+
     /// `presence` comes from the shared [`Ducker`]. Returns the wet signal only.
     #[inline]
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
@@ -1047,6 +1077,13 @@ impl StereoDelay {
         self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * th);
         let g = mix * self.duck_s.next();
         (fl * g, fr * g)
+    }
+
+    /// A block; the wet signal goes to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], presence: &[f32], l: &mut [f32], r: &mut [f32]) {
+        for (((&x, &p), l), r) in x.iter().zip(presence).zip(l).zip(r) {
+            (*l, *r) = self.process(x, p);
+        }
     }
 
     /// Reverse playback: each segment plays the input of the previous one backwards (read delay
@@ -1128,6 +1165,11 @@ impl ThrowSend {
     #[inline]
     pub fn is_active(&self) -> bool {
         self.on || self.left > 0
+    }
+
+    /// The tail ends within the next `n` samples.
+    pub fn fades_out(&self, n: usize) -> bool {
+        self.is_active() && !self.on && (self.left as usize) < n
     }
 
     /// Returns the echoes only.
@@ -1569,6 +1611,11 @@ impl Reverb {
         self.mix.target() > 0.0 || self.mix.value > 0.0
     }
 
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.mix.target() <= 0.0
+    }
+
     /// Returns the wet signal only.
     #[inline]
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
@@ -1657,6 +1704,15 @@ impl Reverb {
         self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * self.th);
         let g = self.mix.next() * self.duck_s.next();
         ((m + s) * g, (m - s) * g)
+    }
+
+    /// A block; the wet signal is added to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], presence: &[f32], l: &mut [f32], r: &mut [f32]) {
+        for (((&x, &p), l), r) in x.iter().zip(presence).zip(l).zip(r) {
+            let (wl, wr) = self.process(x, p);
+            *l += wl;
+            *r += wr;
+        }
     }
 }
 

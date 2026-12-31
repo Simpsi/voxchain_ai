@@ -182,6 +182,11 @@ impl FxUnit {
         self.p.on || self.env > 0.0
     }
 
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && !self.p.on
+    }
+
     /// Control rate (every block). `pos` while the host plays: cycles then sit on its grid.
     pub fn set(&mut self, p: FxParams, tempo: f32, pos: Option<SongPos>) {
         let beats = p.beats.clamp(0.0625, 16.0);
@@ -284,6 +289,13 @@ impl FxUnit {
         }
         self.ctl = (self.ctl + 1) % CTL;
         (l + (soft_guard(wl) - l) * m, r + (soft_guard(wr) - r) * m)
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
+        for (l, r) in l.iter_mut().zip(r) {
+            (*l, *r) = self.process(*l, *r);
+        }
     }
 
     #[inline]

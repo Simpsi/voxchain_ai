@@ -551,6 +551,11 @@ impl CleanEq {
         }
         out
     }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -771,6 +776,11 @@ impl ToneEq {
             out += self.h_air.process(s, dry, drive) * self.duck;
         }
         out
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
     }
 }
 
@@ -1143,6 +1153,11 @@ impl Saturator {
             wet = if self.tone_mix >= 1.0 { lp } else { wet + (lp - wet) * self.tone_mix };
         }
         x + (wet - x) * self.mix
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, x: &mut [f32]) {
+        x.iter_mut().for_each(|x| *x = self.process(*x));
     }
 }
 

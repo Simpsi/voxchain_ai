@@ -70,6 +70,22 @@ impl Smooth {
     pub fn is_settled(&self) -> bool {
         self.value == self.target
     }
+
+    /// Multiplies a block with the smoothed value.
+    pub fn apply(&mut self, x: &mut [f32]) {
+        if self.is_settled() {
+            let g = self.value;
+            x.iter_mut().for_each(|v| *v *= g);
+        } else {
+            x.iter_mut().for_each(|v| *v *= self.next());
+        }
+    }
+}
+
+/// Largest magnitude in `x` and `p`.
+#[inline]
+pub fn peak(p: f32, x: &[f32]) -> f32 {
+    x.iter().fold(p, |p, v| p.max(v.abs()))
 }
 
 /// Simple ring-buffer delay line with fractional (linear / cubic) reads.
