@@ -705,9 +705,7 @@ pub fn knob_with<P: Param>(
             }
         }
         None if resp.double_clicked() => {
-            setter.begin_set_parameter(p);
-            setter.set_parameter(p, p.default_plain_value());
-            setter.end_set_parameter(p);
+            set_param(setter, p, p.default_plain_value());
         }
         None if resp.hovered() => {
             let (scroll, fine) = wheel(ui);
@@ -748,6 +746,13 @@ pub fn knob_with<P: Param>(
         }
     }
     resp
+}
+
+/// Sets a parameter as one complete gesture, so the host records it.
+pub fn set_param<P: Param>(setter: &ParamSetter, p: &P, v: P::Plain) {
+    setter.begin_set_parameter(p);
+    setter.set_parameter(p, v);
+    setter.end_set_parameter(p);
 }
 
 /// Wheel movement over a knob, and whether Shift makes it fine (egui turns the wheel sideways
@@ -832,9 +837,7 @@ pub fn switch(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, size: Vec2) -> R
     let on = p.value();
     let resp = led_toggle(ui, on, size);
     if resp.clicked() {
-        setter.begin_set_parameter(p);
-        setter.set_parameter(p, !on);
-        setter.end_set_parameter(p);
+        set_param(setter, p, !on);
     }
     resp
 }

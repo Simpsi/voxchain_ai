@@ -214,9 +214,7 @@ impl VoxGui {
                 .on_hover_text(format!("{tip}\nKlick: an/aus · Einstellungen: Klick auf „{}“", m.name()));
             led_text_pill(&painter, sr, on, face, resp.hovered(), label);
             if resp.clicked() {
-                setter.begin_set_parameter(param);
-                setter.set_parameter(param, !on);
-                setter.end_set_parameter(param);
+                set_param(setter, param, !on);
             }
         }
 
@@ -239,9 +237,7 @@ impl VoxGui {
         led_pill(&painter, pr, on, face, presp.hovered());
         if presp.clicked() {
             let bp = m.on_param(&p);
-            setter.begin_set_parameter(bp);
-            setter.set_parameter(bp, !on);
-            setter.end_set_parameter(bp);
+            set_param(setter, bp, !on);
         }
     }
 

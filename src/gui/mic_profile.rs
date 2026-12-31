@@ -7,27 +7,19 @@ use crate::mic::{self, MicCurve};
 use crate::theme::*;
 use egui::{pos2, vec2, Align2, RichText, Sense, Ui};
 use nice_plug::context::gui::ParamSetter;
-use nice_plug::prelude::FloatParam;
 
 impl VoxGui {
     /// Puts a mic profile into this instance.
     fn apply_mic(&self, setter: &ParamSetter, m: &MicCurve) {
         let p = &self.params;
         let m = m.sanitized();
-        let set = |param: &FloatParam, v: f32| {
-            setter.begin_set_parameter(param);
-            setter.set_parameter(param, v);
-            setter.end_set_parameter(param);
-        };
-        set(&p.mic_gain, m.gain_db);
-        set(&p.mic_hpf, m.hpf_hz);
+        set_param(setter, &p.mic_gain, m.gain_db);
+        set_param(setter, &p.mic_hpf, m.hpf_hz);
         for (param, v) in p.mic_eq().into_iter().zip(m.eq_db) {
-            set(param, v);
+            set_param(setter, param, v);
         }
-        set(&p.mic_gate, m.gate_db);
-        setter.begin_set_parameter(&p.mic_on);
-        setter.set_parameter(&p.mic_on, m.on);
-        setter.end_set_parameter(&p.mic_on);
+        set_param(setter, &p.mic_gate, m.gate_db);
+        set_param(setter, &p.mic_on, m.on);
     }
 
     /// The mic profile: on/off, its curve, measuring, the saved one.
@@ -121,9 +113,7 @@ impl VoxGui {
                 // the profile brings the voice to its level: the knob would come on top
                 let g = &self.params.in_gain;
                 if g.value().abs() > 0.05 {
-                    setter.begin_set_parameter(g);
-                    setter.set_parameter(g, 0.0);
-                    setter.end_set_parameter(g);
+                    set_param(setter, g, 0.0);
                 }
                 let profile = MicProfile::new(m);
                 match self.save_config(vec![Box::new(move |c: &mut Config| c.mic_profile = Some(profile))]) {

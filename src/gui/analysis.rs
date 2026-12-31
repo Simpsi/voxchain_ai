@@ -340,16 +340,10 @@ impl VoxGui {
                     // Pitch moves the voice after Tune: set the key that has to be sung
                     let pitch = p.tune_pitch.value().round() as i32;
                     let root = sung_root(beat, pitch);
-                    setter.begin_set_parameter(&p.tune_key);
-                    setter.set_parameter(&p.tune_key, Key::from_index(root % 12));
-                    setter.end_set_parameter(&p.tune_key);
-                    setter.begin_set_parameter(&p.tune_scale);
-                    setter.set_parameter(&p.tune_scale, scale);
-                    setter.end_set_parameter(&p.tune_scale);
+                    set_param(setter, &p.tune_key, Key::from_index(root % 12));
+                    set_param(setter, &p.tune_scale, scale);
                     if let Some(c) = v.tuning {
-                        setter.begin_set_parameter(&p.tune_ref);
-                        setter.set_parameter(&p.tune_ref, c);
-                        setter.end_set_parameter(&p.tune_ref);
+                        set_param(setter, &p.tune_ref, c);
                     }
                     self.set_status(format!(
                             "Tune: {}{}{}",
@@ -361,17 +355,13 @@ impl VoxGui {
             }
             1 => {
                 if let Some((_, target)) = v.vocal {
-                    setter.begin_set_parameter(&p.in_gain);
-                    setter.set_parameter(&p.in_gain, target);
-                    setter.end_set_parameter(&p.in_gain);
+                    set_param(setter, &p.in_gain, target);
                     self.set_status(format!("Input-Gain auf {} dB gesetzt", db_text(target)), StatusKind::Ok);
                 }
             }
             _ => {
                 if let Some((_, new_out)) = v.fit {
-                    setter.begin_set_parameter(&p.out_gain);
-                    setter.set_parameter(&p.out_gain, new_out);
-                    setter.end_set_parameter(&p.out_gain);
+                    set_param(setter, &p.out_gain, new_out);
                     self.set_status(format!("Output-Gain auf {} dB gesetzt", db_text(new_out)), StatusKind::Ok);
                 }
             }

@@ -270,13 +270,9 @@ fn fx_section(ui: &mut Ui, setter: &ParamSetter, p: &VoxParams) {
             if let Some(k) = enum_select(ui, setter, kind_p, "Effekt") {
                 // a picked effect starts at values that suit it
                 let s = k.start();
-                setter.begin_set_parameter(rate_p);
-                setter.set_parameter(rate_p, s.rate);
-                setter.end_set_parameter(rate_p);
+                set_param(setter, rate_p, s.rate);
                 for (param, v) in [(amount_p, s.amount_pct), (color_p, s.color_pct), (mix_p, s.mix_pct)] {
-                    setter.begin_set_parameter(param);
-                    setter.set_parameter(param, v);
-                    setter.end_set_parameter(param);
+                    set_param(setter, param, v);
                 }
             }
             ui.add_enabled_ui(kind.uses_rate(), |ui| {

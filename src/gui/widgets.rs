@@ -116,9 +116,7 @@ pub(super) fn enum_select<T: Enum + PartialEq + 'static>(ui: &mut Ui, setter: &P
     if sel == cur {
         return None;
     }
-    setter.begin_set_parameter(p);
-    setter.set_parameter(p, T::from_index(sel));
-    setter.end_set_parameter(p);
+    set_param(setter, p, T::from_index(sel));
     Some(T::from_index(sel))
 }
 

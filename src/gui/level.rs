@@ -113,9 +113,7 @@ impl VoxGui {
             self.toggle_panel(Panel::Level);
         }
         if resp.secondary_clicked() {
-            setter.begin_set_parameter(&p.lvl_on);
-            setter.set_parameter(&p.lvl_on, !lvl_on);
-            setter.end_set_parameter(&p.lvl_on);
+            set_param(setter, &p.lvl_on, !lvl_on);
         }
 
         // the mic profile under the Output knob (it is the very first thing in the chain, but
@@ -184,9 +182,7 @@ impl VoxGui {
             painter.circle_filled(c, if resp.hovered() { 7.0 } else { 6.0 }, with_alpha(WARN, 0.28));
             painter.circle_filled(c, 3.5, WARN);
             if resp.clicked() {
-                setter.begin_set_parameter(&p.in_gain);
-                setter.set_parameter(&p.in_gain, target);
-                setter.end_set_parameter(&p.in_gain);
+                set_param(setter, &p.in_gain, target);
                 self.set_status(format!("Input-Gain auf {} dB gesetzt", db_text(target)), StatusKind::Ok);
             }
         }
