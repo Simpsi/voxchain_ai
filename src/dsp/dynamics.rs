@@ -6,6 +6,7 @@
 
 use super::biquad::{Biquad, Biquad2, Coeffs};
 use super::util::{db_to_gain, gain_to_db, peak, select, tc_coeff};
+use super::BLOCK;
 
 /// Moves `v` towards `t` (one-pole coefficient `c`), snapping when closer than `eps`.
 #[inline]
@@ -368,46 +369,84 @@ impl DeEsser {
         self.fresh = true;
     }
 
-    #[inline]
+    /// One sample.
     pub fn process(&mut self, x: f32) -> f32 {
-        self.fresh = false;
-        if self.freq != self.freq_t {
-            self.ftick += 1;
-            if self.ftick >= 16 {
-                self.ftick = 0;
-                let (lf, lt) = (self.freq.log2(), self.freq_t.log2());
-                self.freq = if (lt - lf).abs() < 1e-3 { self.freq_t } else { (lt + (lf - lt) * self.fglide).exp2() };
-                self.set_split();
-            }
-        }
-        let y = self.split[0].process([x, x]);
-        let [low, high] = self.split[1].process(y);
-        let a = high.abs();
-        let c = select(a > self.env, self.env_att, self.env_rel);
-        self.env = a + (self.env - a) * c;
-        let over = if self.relative {
-            let ax = x.abs();
-            let c = select(ax > self.env_full, self.env_att, self.env_rel);
-            self.env_full = ax + (self.env_full - ax) * c;
-            let full_db = gain_to_db(self.env_full);
-            gain_to_db(self.env) - full_db - (self.thresh_db + Self::REL_OFFSET_DB) - (-60.0 - full_db).max(0.0)
-        } else {
-            gain_to_db(self.env) - self.thresh_db
-        };
-        let target = if over > 0.0 {
-            -(over * (1.0 - 1.0 / Self::RATIO)).min(self.range_db)
-        } else {
-            0.0
-        };
-        let c = select(target < self.gr_db, self.gr_att, self.gr_rel);
-        self.gr_db = target + (self.gr_db - target) * c;
-        let g = db_to_gain(self.gr_db);
-        low + g * high
+        let mut x = [x];
+        self.process_block(&mut x);
+        x[0]
     }
 
     /// A block, in place.
     pub fn process_block(&mut self, x: &mut [f32]) {
-        x.iter_mut().for_each(|x| *x = self.process(*x));
+        self.fresh = false;
+        let mut at = 0;
+        while at < x.len() {
+            // one by one while the crossover glides
+            let n = if self.freq != self.freq_t {
+                self.glide_split();
+                1
+            } else {
+                (x.len() - at).min(BLOCK)
+            };
+            self.run(&mut x[at..at + n]);
+            at += n;
+        }
+    }
+
+    /// Moves the crossover on by one sample (in steps of 16).
+    fn glide_split(&mut self) {
+        self.ftick += 1;
+        if self.ftick >= 16 {
+            self.ftick = 0;
+            let (lf, lt) = (self.freq.log2(), self.freq_t.log2());
+            self.freq = if (lt - lf).abs() < 1e-3 { self.freq_t } else { (lt + (lf - lt) * self.fglide).exp2() };
+            self.set_split();
+        }
+    }
+
+    /// At most `BLOCK` samples with settings that stand still.
+    fn run(&mut self, x: &mut [f32]) {
+        let n = x.len();
+        let (mut high, mut env, mut full) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        for (k, x) in x.iter_mut().enumerate() {
+            let ax = x.abs();
+            self.env_full = if self.relative {
+                ax + (self.env_full - ax) * select(ax > self.env_full, self.env_att, self.env_rel)
+            } else {
+                self.env_full
+            };
+            full[k] = self.env_full;
+            let y = self.split[0].process([*x, *x]);
+            [*x, high[k]] = self.split[1].process(y);
+            let a = high[k].abs();
+            self.env = a + (self.env - a) * select(a > self.env, self.env_att, self.env_rel);
+            env[k] = self.env;
+        }
+        // how much each sample calls for
+        let mut gr = [0.0; BLOCK];
+        let gr = &mut gr[..n];
+        if self.relative {
+            let thresh = self.thresh_db + Self::REL_OFFSET_DB;
+            for ((over, env), full) in gr.iter_mut().zip(&env).zip(&full) {
+                let full_db = gain_to_db(*full);
+                *over = gain_to_db(*env) - full_db - thresh - (-60.0 - full_db).max(0.0);
+            }
+        } else {
+            gr.iter_mut().zip(&env).for_each(|(over, env)| *over = gain_to_db(*env) - self.thresh_db);
+        }
+        for gr in gr.iter_mut() {
+            let over = *gr;
+            let target = if over > 0.0 { -(over * (1.0 - 1.0 / Self::RATIO)).min(self.range_db) } else { 0.0 };
+            *gr = target;
+        }
+        for gr in gr.iter_mut() {
+            let target = *gr;
+            self.gr_db = target + (self.gr_db - target) * select(target < self.gr_db, self.gr_att, self.gr_rel);
+            *gr = self.gr_db;
+        }
+        for ((low, high), gr) in x.iter_mut().zip(&high).zip(gr) {
+            *low += db_to_gain(*gr) * high;
+        }
     }
 
     /// Current reduction of the sibilance band in dB (<= 0). Also meant for
@@ -518,11 +557,9 @@ impl Compressor {
         self.fresh = true;
     }
 
-    #[inline]
-    fn static_curve(&self, l: f32) -> f32 {
-        let t = self.thresh;
-        let w = self.knee;
-        let r = self.ratio;
+    /// Output level for the input level `l` (dB).
+    #[inline(always)]
+    fn static_curve(l: f32, t: f32, w: f32, r: f32) -> f32 {
         let d = l - t;
         if 2.0 * d < -w {
             l
@@ -533,44 +570,77 @@ impl Compressor {
         }
     }
 
-    #[inline]
+    /// One sample.
     pub fn process(&mut self, x: f32) -> f32 {
-        self.fresh = false;
-        if self.moving {
-            glide(&mut self.thresh, self.thresh_t, self.glide, 1e-4);
-            glide(&mut self.makeup_db, self.makeup_t, self.glide, 1e-4);
-            glide(&mut self.mix, self.mix_t, self.glide, 1e-5);
-            self.moving = self.thresh != self.thresh_t || self.makeup_db != self.makeup_t || self.mix != self.mix_t;
-        }
-        let level = match self.style {
-            CompStyle::Fet => x.abs(),
-            CompStyle::Opto => {
-                self.rms = x * x + (self.rms - x * x) * self.rms_c;
-                (self.rms * 2.0).sqrt() // sine-calibrated RMS (peak-equivalent)
-            }
-        };
-        let l = gain_to_db(level);
-        let gr = self.static_curve(l) - l;
-
-        if self.style == CompStyle::Opto {
-            self.counter += 1;
-            if self.counter >= 32 {
-                self.counter = 0;
-                self.slow_gr = self.y + (self.slow_gr - self.y) * self.slow_c;
-                // the longer and harder it compresses, the slower it lets go (opto behaviour)
-                self.depth = (-self.slow_gr / 10.0).clamp(0.0, 1.0);
-                self.rel = tc_coeff(self.rel_ms * (1.0 + 2.5 * self.depth), self.sr);
-            }
-        }
-
-        self.y = gr + (self.y - gr) * select(gr < self.y, self.att, self.rel);
-        let wet = x * db_to_gain(self.y + self.makeup_db);
-        x + (wet - x) * self.mix
+        let mut x = [x];
+        self.process_block(&mut x);
+        x[0]
     }
 
     /// A block, in place.
     pub fn process_block(&mut self, x: &mut [f32]) {
-        x.iter_mut().for_each(|x| *x = self.process(*x));
+        self.fresh = false;
+        let mut at = 0;
+        while at < x.len() {
+            // one by one while threshold, makeup or mix glide
+            let n = if self.glides() { 1 } else { (x.len() - at).min(BLOCK) };
+            self.run(&mut x[at..at + n]);
+            at += n;
+        }
+    }
+
+    /// Moves the gliding parameters on by one sample; false once they stand still.
+    fn glides(&mut self) -> bool {
+        if !self.moving {
+            return false;
+        }
+        let before = (self.thresh, self.makeup_db, self.mix);
+        glide(&mut self.thresh, self.thresh_t, self.glide, 1e-4);
+        glide(&mut self.makeup_db, self.makeup_t, self.glide, 1e-4);
+        glide(&mut self.mix, self.mix_t, self.glide, 1e-5);
+        self.moving = self.thresh != self.thresh_t || self.makeup_db != self.makeup_t || self.mix != self.mix_t;
+        before != (self.thresh, self.makeup_db, self.mix)
+    }
+
+    /// At most `BLOCK` samples with settings that stand still.
+    fn run(&mut self, x: &mut [f32]) {
+        let n = x.len();
+        // the level, then the reduction it calls for, then the one it gets (dB)
+        let mut gr = [0.0; BLOCK];
+        let gr = &mut gr[..n];
+        match self.style {
+            CompStyle::Fet => gr.iter_mut().zip(x.iter()).for_each(|(l, x)| *l = x.abs()),
+            CompStyle::Opto => {
+                for (l, &x) in gr.iter_mut().zip(x.iter()) {
+                    self.rms = x * x + (self.rms - x * x) * self.rms_c;
+                    *l = (self.rms * 2.0).sqrt() // sine-calibrated RMS (peak-equivalent)
+                }
+            }
+        }
+        let (t, w, r) = (self.thresh, self.knee, self.ratio);
+        for gr in gr.iter_mut() {
+            let l = gain_to_db(*gr);
+            *gr = Self::static_curve(l, t, w, r) - l;
+        }
+        for g in gr.iter_mut() {
+            if self.style == CompStyle::Opto {
+                self.counter += 1;
+                if self.counter >= 32 {
+                    self.counter = 0;
+                    self.slow_gr = self.y + (self.slow_gr - self.y) * self.slow_c;
+                    // the longer and harder it compresses, the slower it lets go (opto behaviour)
+                    self.depth = (-self.slow_gr / 10.0).clamp(0.0, 1.0);
+                    self.rel = tc_coeff(self.rel_ms * (1.0 + 2.5 * self.depth), self.sr);
+                }
+            }
+            self.y = *g + (self.y - *g) * select(*g < self.y, self.att, self.rel);
+            *g = self.y;
+        }
+        let (makeup, mix) = (self.makeup_db, self.mix);
+        for (x, y) in x.iter_mut().zip(gr) {
+            let wet = *x * db_to_gain(*y + makeup);
+            *x += (wet - *x) * mix;
+        }
     }
 
     pub fn gain_reduction_db(&self) -> f32 {
@@ -1342,6 +1412,63 @@ mod tests {
         assert!(peak > 0.25, "gate should open for loud signal, peak {peak}");
     }
 
+    /// Blocks of any length (also beyond `BLOCK`, and while settings glide) give the same as
+    /// single samples.
+    #[test]
+    fn blocks_match_single_samples() {
+        let sr = 48000.0;
+        let input: Vec<f32> = (0..9600)
+            .map(|i| {
+                let t = i as f32 / sr;
+                let env = 0.5 + 0.5 * (t * 40.0).sin();
+                env * (0.5 * (t * 1500.0).sin() + 0.3 * (t * 48000.0).sin())
+            })
+            .collect();
+        // (block lengths, output) of a processor whose settings change half way
+        fn run(input: &[f32], lens: &[usize], mut f: impl FnMut(&mut [f32], bool)) -> Vec<f32> {
+            let mut out = input.to_vec();
+            for (half, part) in out.chunks_mut(input.len() / 2).enumerate() {
+                f(&mut [], half == 1);
+                let (mut at, mut k) = (0, 0);
+                while at < part.len() {
+                    let n = lens[k % lens.len()].min(part.len() - at);
+                    f(&mut part[at..at + n], half == 1);
+                    at += n;
+                    k += 1;
+                }
+            }
+            out
+        }
+        for lens in [&[64][..], &[200], &[1, 7, 64, 65, 130, 3]] {
+            for relative in [false, true] {
+                let deess = |lens: &[usize]| {
+                    let mut d = DeEsser::new(sr);
+                    d.set_relative(relative);
+                    run(&input, lens, move |x, late| {
+                        if x.is_empty() {
+                            d.set_params(if late { 5200.0 } else { 7000.0 }, -34.0, 9.0);
+                        }
+                        d.process_block(x);
+                    })
+                };
+                assert!(deess(&[1]) == deess(lens), "de-esser, relative {relative}, {lens:?}");
+            }
+            for style in [CompStyle::Fet, CompStyle::Opto] {
+                let comp = |lens: &[usize]| {
+                    let mut c = Compressor::new(sr, style);
+                    run(&input, lens, move |x, late| {
+                        if x.is_empty() {
+                            let (t, mix) = if late { (-30.0, 0.6) } else { (-18.0, 1.0) };
+                            c.set_params(t, 4.0, 5.0, 80.0, 3.0, mix);
+                        }
+                        c.process_block(x);
+                    })
+                };
+                assert!(comp(&[1]) == comp(lens), "compressor, {lens:?}");
+            }
+        }
+    }
+
     #[test]
     fn compressor_reduces_by_ratio() {
         let sr = 48000.0;
@@ -1554,7 +1681,7 @@ mod tests {
                 let limited = |between: bool| {
                     let mut l = Limiter::new(sr);
                     if !between {
-                        l.tp.fir.clear(); // samples only, as up to 1.4
+                        l.tp.fir = Default::default(); // samples only, as up to 1.4
                     }
                     l.set_params(3.0, -1.0, 60.0, sr);
                     true_peak_db(&x.iter().map(|&v| l.process(v, -v).0).collect::<Vec<_>>())

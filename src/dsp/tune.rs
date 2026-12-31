@@ -2464,11 +2464,12 @@ mod tests {
         let s = Sinc::new();
         let n = 4096;
         for fr in [0.3f64, 0.6, 0.75] {
-            let buf: Vec<f32> = (0..n).map(|i| (std::f64::consts::PI * fr * i as f64).sin() as f32).collect();
+            let mut buf = Ring::new(n);
+            (0..n as i64).for_each(|i| buf.set(i, (std::f64::consts::PI * fr * i as f64).sin() as f32));
             for frac in [0.25f64, 0.5, 0.8] {
                 let (mut e_out, mut e_ref) = (0.0f64, 0.0f64);
                 for i in 1000..3000 {
-                    let v = s.read(&buf, n - 1, i as f64 + frac) as f64;
+                    let v = s.read(&buf, i as f64 + frac) as f64;
                     e_out += v * v;
                     e_ref += (std::f64::consts::PI * fr * (i as f64 + frac)).sin().powi(2);
                 }
