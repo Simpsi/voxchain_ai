@@ -16,6 +16,7 @@
 //! Both engines run at the same latency, so switching between them only needs a short fade.
 
 use super::pitch::{freq_to_midi, in_scale, nearest_note, scale_mask, PitchDetector, PitchEstimate, MAX_FREQ, MIN_FREQ};
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 /// Latency of the tune module (both engines), seconds.
@@ -79,12 +80,14 @@ struct Curve {
     head: usize,
     count: usize,
     idle: Point,
+    /// where the last lookup ended (points back from the newest): the next one is mostly there too
+    near: Cell<usize>,
 }
 
 impl Curve {
     fn new(period: f32) -> Self {
         let idle = Point { t: 0.0, ct: 0.0, glide: 0.03, period, voiced: false, target: f32::NAN, midi: f32::NAN };
-        Self { p: [idle; CURVE], head: 0, count: 0, idle }
+        Self { p: [idle; CURVE], head: 0, count: 0, idle, near: Cell::new(0) }
     }
 
     fn clear(&mut self) {
@@ -95,6 +98,7 @@ impl Curve {
         self.head = (self.head + 1) % CURVE;
         self.p[self.head] = pt;
         self.count = (self.count + 1).min(CURVE);
+        self.near.set(self.near.get() + 1);
     }
 
     fn newest_t(&self) -> f64 {
@@ -110,30 +114,37 @@ impl Curve {
         if self.count == 0 {
             return self.idle;
         }
-        let mut i = self.head;
-        for k in 0..self.count {
-            let a = self.p[i];
-            if a.t <= t {
-                if k == 0 {
-                    return a;
-                }
-                let b = self.p[(i + 1) % CURVE];
-                let f = ((t - a.t) / (b.t - a.t).max(1e-9)) as f32;
-                let near = if f < 0.5 { a } else { b };
-                let both = a.voiced && b.voiced;
-                return Point {
-                    t,
-                    ct: a.ct + (b.ct - a.ct) * f,
-                    glide: near.glide,
-                    period: a.period + (b.period - a.period) * f,
-                    voiced: near.voiced,
-                    target: near.target,
-                    midi: if both { a.midi + (b.midi - a.midi) * f } else { near.midi },
-                };
-            }
-            i = (i + CURVE - 1) % CURVE;
+        // the points are in order of time: find the newest one that is not after `t`
+        let back = |k: usize| &self.p[(self.head + CURVE - k) % CURVE];
+        let mut k = self.near.get().min(self.count - 1);
+        while k > 0 && back(k - 1).t <= t {
+            k -= 1;
         }
-        self.p[(i + 1) % CURVE]
+        while back(k).t > t {
+            k += 1;
+            if k == self.count {
+                // older than all of them
+                return *back(k - 1);
+            }
+        }
+        self.near.set(k);
+        let a = back(k);
+        if k == 0 {
+            return *a;
+        }
+        let b = back(k - 1);
+        let f = ((t - a.t) / (b.t - a.t).max(1e-9)) as f32;
+        let near = if f < 0.5 { a } else { b };
+        let both = a.voiced && b.voiced;
+        Point {
+            t,
+            ct: a.ct + (b.ct - a.ct) * f,
+            glide: near.glide,
+            period: a.period + (b.period - a.period) * f,
+            voiced: near.voiced,
+            target: near.target,
+            midi: if both { a.midi + (b.midi - a.midi) * f } else { near.midi },
+        }
     }
 }
 
@@ -530,24 +541,110 @@ impl Sinc {
         Self { t }
     }
 
-    /// Value of `buf` (ring, `mask`) at fractional sample position `pos`. Exact at whole positions.
+    /// The products whose sum is the value of `buf` at `pos`.
     #[inline]
-    fn read(&self, buf: &[f32], mask: usize, pos: f64) -> f32 {
-        let i = pos.floor();
-        let frac = (pos - i) as f32;
-        let base = i as i64 - (TAPS as i64 / 2 - 1);
+    fn products(&self, buf: &Ring, pos: f64, part: &mut [f32; TAPS]) {
+        let i = floor(pos);
+        let frac = (pos - i as f64) as f32;
+        let x = buf.from(i - (TAPS as i64 / 2 - 1), TAPS);
         let pf = frac * PHASES as f32;
-        let ph = (pf as usize).min(PHASES - 1);
+        let ph = (pf as i32 as usize).min(PHASES - 1);
         let w = pf - ph as f32;
-        let r0 = &self.t[ph * TAPS..ph * TAPS + TAPS];
-        let r1 = &self.t[(ph + 1) * TAPS..(ph + 1) * TAPS + TAPS];
-        let mut acc = 0.0f32;
-        for k in 0..TAPS {
-            let c = r0[k] + (r1[k] - r0[k]) * w;
-            acc += c * buf[((base + k as i64) as usize) & mask];
+        let (r0, r1) = self.t[ph * TAPS..(ph + 2) * TAPS].split_at(TAPS);
+        // all products first (SIMD), the sums in order come later
+        for (((p, x), r0), r1) in part.iter_mut().zip(x).zip(r0).zip(r1) {
+            *p = (r0 + (r1 - r0) * w) * x;
+        }
+    }
+
+    /// Value of `buf` at the fractional sample position `pos`. Exact at whole positions.
+    fn read(&self, buf: &Ring, pos: f64) -> f32 {
+        let mut part = [0.0; TAPS];
+        self.products(buf, pos, &mut part);
+        part.iter().fold(0.0, |acc, p| acc + p)
+    }
+
+    /// `read` at four positions: the sums run side by side.
+    fn read4(&self, buf: &Ring, pos: [f64; 4]) -> [f32; 4] {
+        let mut part = [[0.0; TAPS]; 4];
+        for (part, pos) in part.iter_mut().zip(pos) {
+            self.products(buf, pos, part);
+        }
+        let [a, b, c, d] = part.each_ref().map(|p| p.as_chunks::<4>().0);
+        let mut acc = [0.0; 4];
+        for (((a, b), c), d) in a.iter().zip(b).zip(c).zip(d) {
+            for k in 0..4 {
+                let v = [a[k], b[k], c[k], d[k]];
+                acc = std::array::from_fn(|l| acc[l] + v[l]);
+            }
         }
         acc
     }
+}
+
+/// Ring of the last samples, addressed by their number. Everything is stored twice, so that any
+/// stretch of it is one straight slice.
+struct Ring {
+    buf: Vec<f32>,
+    size: usize,
+}
+
+impl Ring {
+    fn new(size: usize) -> Self {
+        Self { buf: vec![0.0; 2 * size], size }
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+    }
+
+    #[inline]
+    fn set(&mut self, n: i64, x: f32) {
+        let i = n as usize & (self.size - 1);
+        self.buf[i] = x;
+        self.buf[i + self.size] = x;
+    }
+
+    #[inline]
+    fn get(&self, n: i64) -> f32 {
+        self.buf[n as usize & (self.size - 1)]
+    }
+
+    /// `len` samples from number `n` on.
+    #[inline]
+    fn from(&self, n: i64, len: usize) -> &[f32] {
+        let i = n as usize & (self.size - 1);
+        &self.buf[i..i + len]
+    }
+}
+
+/// Correlates every `js`-th sample of `a` with four stretches of `b` that start `gap` samples
+/// apart, `n` samples long: (sums of products, energies of the stretches). The four sums run side
+/// by side, each in order.
+#[inline]
+fn correlate4(a: &[f32], b: &[f32], n: usize, js: usize, gap: usize) -> ([f32; 4], [f32; 4]) {
+    let (mut s, mut e) = ([0.0f32; 4], [0.0f32; 4]);
+    for (a, b) in a[..n].iter().step_by(js).zip(b[..n + 3 * gap].windows(3 * gap + 1).step_by(js)) {
+        for l in 0..4 {
+            let q = b[l * gap];
+            s[l] += a * q;
+            e[l] += q * q;
+        }
+    }
+    (s, e)
+}
+
+/// `x.floor()` as an integer (without SSE4.1 the library call costs more than all of this).
+#[inline]
+fn floor(x: f64) -> i64 {
+    let i = x as i64;
+    i - (i as f64 > x) as i64
+}
+
+/// `x.round()` as an integer.
+#[inline]
+fn round(x: f32) -> i64 {
+    (x as f64 + 0.5f64.copysign(x as f64)) as i64
 }
 
 /// Crossfade gains at `u` (0..1) for two signals with correlation `rho`: equal gain for matching
@@ -581,6 +678,14 @@ struct Vari {
     retry: u32,
 }
 
+/// Where a varispeed jump goes, and the crossfade gains (old position, new position).
+#[derive(Clone, Copy)]
+struct Splice {
+    pos: f64,
+    g1: f32,
+    g2: f32,
+}
+
 /// PSOLA state (transpose/formant).
 struct Psola {
     out: Vec<f32>,
@@ -592,6 +697,10 @@ struct Psola {
     /// first provisional mark (placed past the pitch curve for a grain that could not wait;
     /// placed again once the curve covers it), `i64::MAX` if none; the last confirmed mark
     prov_from: i64,
+    /// earliest input sample at which the next mark / the next grain can be placed (0 = look; a
+    /// new point on the pitch curve resets them)
+    mark_due: i64,
+    grain_due: i64,
     conf_mark: i64,
     conf_voiced: bool,
     next_syn: f64,
@@ -626,7 +735,8 @@ pub struct Tuner {
     det: PitchDetector,
     model: Model,
     curve: Curve,
-    inp: Vec<f32>,
+    inp: Ring,
+    /// for the PSOLA output rings
     mask: usize,
     n: i64,
     lat: usize,
@@ -698,7 +808,7 @@ impl Tuner {
             det,
             model: Model::new(sr, hop_s),
             curve: Curve::new(sr / 200.0),
-            inp: vec![0.0; size],
+            inp: Ring::new(size),
             mask: size - 1,
             n: 0,
             lat,
@@ -717,6 +827,8 @@ impl Tuner {
                 last_mark: 0,
                 last_voiced: false,
                 prov_from: i64::MAX,
+                mark_due: 0,
+                grain_due: 0,
                 conf_mark: 0,
                 conf_voiced: false,
                 next_syn: 0.0,
@@ -770,7 +882,7 @@ impl Tuner {
     }
 
     pub fn reset(&mut self) {
-        self.inp.iter_mut().for_each(|x| *x = 0.0);
+        self.inp.clear();
         self.det.reset();
         self.model.reset();
         self.curve.clear();
@@ -809,7 +921,11 @@ impl Tuner {
             self.shift_semi = 0.0;
         }
         // snap tiny values to exactly 1 so the varispeed engine (no formant change) is used
-        self.formant = if f.abs() < 0.005 { 1.0 } else { 2f32.powf(f / 12.0) };
+        let formant = if f.abs() < 0.005 { 1.0 } else { 2f32.powf(f / 12.0) };
+        if formant != self.formant {
+            self.formant = formant;
+            self.ps.grain_due = 0;
+        }
         self.want_psola = self.shift_semi != 0.0 || self.formant != 1.0;
     }
 
@@ -850,15 +966,46 @@ impl Tuner {
         }
     }
 
+    /// A block, in place. `each` is called after every sample, while `output_info` describes it.
+    pub fn process_block(&mut self, x: &mut [f32], mut each: impl FnMut(usize, &Self)) {
+        // varispeed alone, nothing fading or switching: read four samples at a time
+        let steady = self.mix <= 0.0 && (self.live || !self.want_psola) && self.want_live == self.live && self.hold == 0 && self.fade >= 1.0;
+        for (i, x) in x.chunks_mut(4).enumerate() {
+            if !steady || x.len() < 4 {
+                for (k, x) in x.iter_mut().enumerate() {
+                    *x = self.process(*x);
+                    each(4 * i + k, self);
+                }
+                continue;
+            }
+            let (mut pos, mut old) = ([0.0; 4], [None; 4]);
+            for (k, x) in x.iter().enumerate() {
+                self.input(*x);
+                (pos[k], old[k]) = self.varispeed();
+                each(4 * i + k, self);
+            }
+            x.copy_from_slice(&self.sinc.read4(&self.inp, pos));
+            for (x, old) in x.iter_mut().zip(old) {
+                *x = self.splice(*x, old);
+            }
+        }
+    }
+
+    /// Takes the next input sample and keeps the correction curve going.
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    fn input(&mut self, x: f32) {
         self.n += 1;
-        self.inp[(self.n as usize) & self.mask] = x;
+        self.inp.set(self.n, x);
         if let Some(e) = self.det.push(x) {
             if let Some(pt) = self.model.push(e) {
                 self.curve.push(pt);
+                (self.ps.mark_due, self.ps.grain_due) = (0, 0);
             }
         }
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        self.input(x);
         if self.hold > 0 {
             // after a reset: nothing real to play yet (a REC switch can happen at once)
             self.hold -= 1;
@@ -887,11 +1034,11 @@ impl Tuner {
             self.mix = if want > self.mix { (self.mix + self.mix_step).min(1.0) } else { (self.mix - self.mix_step).max(0.0) };
         }
         let y = if self.mix <= 0.0 {
-            self.varispeed()
+            self.varispeed_now()
         } else if self.mix >= 1.0 {
             self.psola()
         } else {
-            let (a, b) = (self.varispeed(), self.psola());
+            let (a, b) = (self.varispeed_now(), self.psola());
             let (g1, g2) = xfade(self.mix, 0.6);
             g1 * a + g2 * b
         };
@@ -944,6 +1091,7 @@ impl Tuner {
         p.last_mark = start - self.p_max as i64;
         p.last_voiced = false;
         p.prov_from = i64::MAX;
+        (p.mark_due, p.grain_due) = (0, 0);
         p.conf_mark = p.last_mark;
         p.conf_voiced = false;
         p.next_syn = start as f64;
@@ -958,8 +1106,23 @@ impl Tuner {
 
     // ------------------------------------------------------------------ varispeed
 
+    fn varispeed_now(&mut self) -> f32 {
+        let (pos, old) = self.varispeed();
+        self.splice(self.sinc.read(&self.inp, pos), old)
+    }
+
+    /// Fades from `y` to the read position after a jump.
     #[inline]
-    fn varispeed(&mut self) -> f32 {
+    fn splice(&self, y: f32, to: Option<Splice>) -> f32 {
+        match to {
+            None => y,
+            Some(s) => s.g1 * y + s.g2 * self.sinc.read(&self.inp, s.pos),
+        }
+    }
+
+    /// Moves on by one sample; returns where to read it, and what it fades to while it jumps.
+    #[inline]
+    fn varispeed(&mut self) -> (f64, Option<Splice>) {
         let cp = self.curve.at(self.var.pos);
         let shift = if self.live { self.shift_semi } else { 0.0 };
         let v = &mut self.var;
@@ -979,12 +1142,13 @@ impl Tuner {
             self.out_t = v.pos;
             self.out_semi = semi;
         }
-        let mut y = self.sinc.read(&self.inp, self.mask, v.pos);
+        let pos = v.pos;
+        let mut to = None;
         v.pos += ratio;
         if v.xf {
             let u = (v.xf_i as f32 + 0.5) / v.xf_len as f32;
             let (g1, g2) = xfade(u, v.xf_rho);
-            y = g1 * y + g2 * self.sinc.read(&self.inp, self.mask, v.xf_pos);
+            to = Some(Splice { pos: v.xf_pos, g1, g2 });
             v.xf_pos += ratio;
             v.xf_i += 1;
             if v.xf_i >= v.xf_len {
@@ -998,7 +1162,7 @@ impl Tuner {
                 self.vari_check(cp.period, cp.voiced);
             }
         }
-        y
+        (pos, to)
     }
 
     /// Keeps the read position near the nominal delay: jumps by whole periods when it drifts.
@@ -1063,7 +1227,7 @@ impl Tuner {
         let mut e = 0.0f32;
         let mut i = a;
         while i <= b {
-            let v = self.inp[(i as usize) & self.mask];
+            let v = self.inp.get(i);
             e += v * v;
             if e > limit {
                 return false;
@@ -1090,41 +1254,32 @@ impl Tuner {
         // the compared stretches end at the newest input sample at the latest (REC mode)
         let back = (hi + win - self.n).max(0);
         let b = fb as i64 - back;
-        let ncc = |o: i64, js: usize| -> f32 {
-            let (x, m) = (&self.inp, self.mask);
-            let (mut c, mut e1, mut e2) = (0.0f32, 0.0f32, 0.0f32);
-            for j in (0..win).step_by(js) {
-                let a = x[((b + j) as usize) & m];
-                let q = x[((o - back + j) as usize) & m];
-                c += a * q;
-                e1 += a * a;
-                e2 += q * q;
-            }
-            c / (e1 * e2).sqrt().max(1e-12)
-        };
-        // a slight preference for the plain whole-period jump
-        let score = |o: i64, rho: f32| rho - 0.05 * (o - t0).abs() as f32 / r as f32;
-        let cs = self.cs;
-        let mut best = (t0.clamp(lo, hi), f32::MIN, 0.0f32);
-        let mut o = lo;
-        while o <= hi {
-            let rho = ncc(o, cs);
-            let s = score(o, rho);
-            if s > best.1 {
-                best = (o, s, rho);
-            }
-            o += cs as i64;
-        }
-        if cs > 1 {
-            let c0 = best.0;
-            best.1 = f32::MIN;
-            for o in (c0 - cs as i64 + 1).max(lo)..=(c0 + cs as i64 - 1).min(hi) {
-                let rho = ncc(o, (cs / 2).max(1));
-                let s = score(o, rho);
-                if s > best.1 {
-                    best = (o, s, rho);
+        let a = self.inp.from(b, win as usize);
+        // best of the offsets `from..=to` in steps of `gap`, looking at every `js`-th sample, with
+        // a slight preference for the plain whole-period jump: (offset, score, correlation)
+        let search = |from: i64, to: i64, gap: usize, js: usize| {
+            let e1 = a.iter().step_by(js).fold(0.0f32, |e, a| e + a * a);
+            let mut best = (t0.clamp(lo, hi), f32::MIN, 0.0f32);
+            let mut at = (from..=to).step_by(gap);
+            while let Some(o) = at.next() {
+                let x = self.inp.from(o - back, win as usize + 3 * gap);
+                let (c, e2) = correlate4(a, x, win as usize, js, gap);
+                for (l, o) in std::iter::once(o).chain(at.by_ref()).take(4).enumerate() {
+                    let rho = c[l] / (e1 * e2[l]).sqrt().max(1e-12);
+                    let s = rho - 0.05 * (o - t0).abs() as f32 / r as f32;
+                    if s > best.1 {
+                        best = (o, s, rho);
+                    }
                 }
             }
+            best
+        };
+        let cs = self.cs;
+        let mut best = search(lo, hi, cs, cs);
+        if cs > 1 {
+            let c0 = best.0;
+            let fine = search((c0 - cs as i64 + 1).max(lo), (c0 + cs as i64 - 1).min(hi), 1, (cs / 2).max(1));
+            best = if fine.1 > f32::MIN { fine } else { best };
         }
         (best.0 as f64 + frac, best.2)
     }
@@ -1152,6 +1307,9 @@ impl Tuner {
     /// every onset and leap got wrong marks); `extend_marks` places provisional ones beyond that for
     /// grains that cannot wait, and those are placed again once the curve covers them.
     fn place_marks(&mut self) {
+        if self.n < self.ps.mark_due {
+            return;
+        }
         let newest = self.curve.newest_t();
         if self.ps.prov_from as f64 <= newest {
             let p = &mut self.ps;
@@ -1164,20 +1322,26 @@ impl Tuner {
         }
         // a few correlation searches per call at most (a restart needs several marks at once)
         let mut searches = 0;
-        while let Some(m) = self.next_mark(newest, searches < 3) {
-            searches += m.2 as usize;
-            self.push_mark(m, false);
-        }
+        self.ps.mark_due = loop {
+            match self.next_mark(newest, searches < 3) {
+                Ok(m) => {
+                    searches += m.2 as usize;
+                    self.push_mark(m, false);
+                }
+                Err(due) => break due,
+            }
+        };
     }
 
     /// Provisional marks up to `until`, with the newest pitch known.
     fn extend_marks(&mut self, until: i64) {
         while self.ps.last_mark < until {
-            let Some(m) = self.next_mark(f64::INFINITY, true) else { break };
+            let Ok(m) = self.next_mark(f64::INFINITY, true) else { break };
             if self.ps.prov_from == i64::MAX {
                 self.ps.prov_from = m.0;
             }
             self.push_mark(m, true);
+            self.ps.mark_due = 0;
         }
     }
 
@@ -1195,19 +1359,28 @@ impl Tuner {
         }
     }
 
-    /// The mark after the last one: (position, spacing, voiced), or None if it would lie past
-    /// `limit` (input time) or too close to the newest input. `search` = align by correlation.
-    fn next_mark(&self, limit: f64, search: bool) -> Option<(i64, f32, bool)> {
+    /// The mark after the last one: (position, spacing, voiced). Err if it would lie past `limit`
+    /// (input time) or too close to the newest input: the input sample from which on there is
+    /// enough. `search` = align by correlation.
+    fn next_mark(&self, limit: f64, search: bool) -> Result<(i64, f32, bool), i64> {
         let lm = self.ps.last_mark;
         let per = |q: &Point| q.period.clamp(self.sr / MAX_FREQ, self.p_max);
         let cp = self.curve.at(lm as f64);
         let mut step = if cp.voiced { per(&cp) } else { self.uv_period };
         let mut exp = lm + step.round() as i64;
-        if exp as f64 > limit || exp + (step * 1.5) as i64 + 4 > self.n {
-            return None;
-        }
+        let check = |exp: i64, step: f32| {
+            let need = exp + (step * 1.5) as i64 + 4;
+            if exp as f64 > limit {
+                Err(i64::MAX)
+            } else if need > self.n {
+                Err(need)
+            } else {
+                Ok(())
+            }
+        };
+        check(exp, step)?;
         if !cp.voiced {
-            return Some((exp, step, false));
+            return Ok((exp, step, false));
         }
         // the pitch may change before the next mark: take the mean period over the span and
         // search wider after a big change (a leap restarts the marks at a peak)
@@ -1221,20 +1394,18 @@ impl Tuner {
                 exp = lm + step.round() as i64;
                 r = r.max(0.6 * (p2 - p1).abs());
                 fresh |= (p2 / p1).ln().abs() > 0.22;
-                if exp as f64 > limit || exp + (step * 1.5) as i64 + 4 > self.n {
-                    return None;
-                }
+                check(exp, step)?;
             }
         }
         let pos = if fresh || !search { self.peak_near(exp, step) } else { self.align_mark(lm, exp, step, r) };
-        Some((pos.max(lm + (step * 0.5) as i64), step, true))
+        Ok((pos.max(lm + (step * 0.5) as i64), step, true))
     }
 
     fn peak_near(&self, c: i64, step: f32) -> i64 {
         let r = (step * 0.5) as i64;
         let mut best = (c, f32::MIN);
         for p in c - r..=c + r {
-            let v = self.inp[(p as usize) & self.mask].abs();
+            let v = self.inp.get(p).abs();
             if v > best.1 {
                 best = (p, v);
             }
@@ -1247,38 +1418,30 @@ impl Tuner {
     fn align_mark(&self, prev: i64, exp: i64, step: f32, r: f32) -> i64 {
         let h = ((step * 0.5) as i64).max(8);
         let r = (r as i64).max(2);
-        let (x, m) = (&self.inp, self.mask);
-        let score = |c: i64, js: usize| {
-            let (mut s, mut e) = (0.0f32, 0.0f32);
-            for j in (-h..h).step_by(js) {
-                let a = x[((prev + j) as usize) & m];
-                let b = x[((c + j) as usize) & m];
-                s += a * b;
-                e += b * b;
-            }
-            s / e.sqrt().max(1e-9)
-        };
-        let cs = self.cs;
-        let mut best = (exp, f32::MIN);
-        let mut c = exp - r;
-        while c <= exp + r {
-            let s = score(c, cs);
-            if s > best.1 {
-                best = (c, s);
-            }
-            c += cs as i64;
-        }
-        if cs > 1 {
-            let c0 = best.0;
-            best.1 = f32::MIN;
-            for c in (c0 - cs as i64 + 1).max(exp - r)..=(c0 + cs as i64 - 1).min(exp + r) {
-                let s = score(c, (cs / 2).max(1));
-                if s > best.1 {
-                    best = (c, s);
+        let a = self.inp.from(prev - h, 2 * h as usize);
+        // best of the positions `from..=to` in steps of `gap`, looking at every `js`-th sample
+        let search = |from: i64, to: i64, gap: usize, js: usize| {
+            let mut best = (exp, f32::MIN);
+            let mut at = (from..=to).step_by(gap);
+            while let Some(c) = at.next() {
+                let b = self.inp.from(c - h, 2 * h as usize + 3 * gap);
+                let (s, e) = correlate4(a, b, 2 * h as usize, js, gap);
+                for (l, c) in std::iter::once(c).chain(at.by_ref()).take(4).enumerate() {
+                    let s = s[l] / e[l].sqrt().max(1e-9);
+                    if s > best.1 {
+                        best = (c, s);
+                    }
                 }
             }
+            best.0
+        };
+        let cs = self.cs;
+        let c = search(exp - r, exp + r, cs, cs);
+        if cs > 1 {
+            search((c - cs as i64 + 1).max(exp - r), (c + cs as i64 - 1).min(exp + r), 1, (cs / 2).max(1))
+        } else {
+            c
         }
-        best.0
     }
 
     /// Nearest analysis mark to `t`, together with the local mark spacing.
@@ -1322,22 +1485,22 @@ impl Tuner {
         let f = self.formant;
         let out_half = if f != 1.0 || ratio > 1.0 { (half / f.max(ratio)).max(8.0) } else { half };
         let h = out_half as i64;
-        let read_pos = self.n - self.lat as i64;
-        for k in -h..=h {
-            if s + k <= read_pos {
-                continue; // never write into already emitted output
-            }
-            let w = self.window(k as f32, out_half);
+        // never write into already emitted output
+        let first = (self.n - self.lat as i64 + 1 - s).max(-h);
+        for k in (first..=h).step_by(4) {
             let src = if f == 1.0 {
-                self.inp[((a + k) as usize) & self.mask]
+                std::array::from_fn(|i| self.inp.get(a + k + i as i64))
             } else {
                 // grain read faster (formants up) or slower (formants down) than it is written;
                 // the grain spacing still sets the pitch, so pitch and formants move independently
-                self.sinc.read(&self.inp, self.mask, a as f64 + (k as f32 * f) as f64)
+                self.sinc.read4(&self.inp, std::array::from_fn(|i| a as f64 + ((k + i as i64) as f32 * f) as f64))
             };
-            let idx = ((s + k) as usize) & self.mask;
-            self.ps.out[idx] += src * w;
-            self.ps.wsum[idx] += w;
+            for (k, src) in (k..=h).zip(src) {
+                let w = self.window(k as f32, out_half);
+                let idx = ((s + k) as usize) & self.mask;
+                self.ps.out[idx] += src * w;
+                self.ps.wsum[idx] += w;
+            }
         }
     }
 
@@ -1357,14 +1520,15 @@ impl Tuner {
         let read = n - self.lat as i64;
         // a grain may read this far past its centre + half length (interpolator taps)
         let margin = TAPS as i64 / 2 + 2;
-        loop {
+        while n >= self.ps.grain_due {
             let s = self.ps.next_syn.round() as i64;
-            let at = s - self.ps.off.round() as i64;
+            let at = s - round(self.ps.off);
             let cp = self.curve.at(at as f64);
             // wait for the pitch at this time unless the grain is about to be played
             let reach = (cp.period.max(self.uv_period) * 1.6 / self.formant.min(1.0)) as i64;
             let due = s - reach <= read + 1;
             if at as f64 > self.curve.newest_t() && !due {
+                self.ps.grain_due = s - reach - 1 + self.lat as i64;
                 break;
             }
             if cp.voiced {
@@ -1382,7 +1546,7 @@ impl Tuner {
                     let p = &mut self.ps;
                     p.next_syn = a0 as f64 + off as f64;
                     p.last_a = a0 - 1;
-                    p.last_s = p.last_a + off.round() as i64;
+                    p.last_s = p.last_a + round(off);
                     p.syn_voiced = true;
                     p.locked = false;
                 }
@@ -1399,7 +1563,7 @@ impl Tuner {
                         next = self.mark_after(self.ps.last_a);
                     }
                     let Some((a, per)) = next else { break };
-                    let s = a + self.ps.off.round() as i64;
+                    let s = a + round(self.ps.off);
                     if a + per.ceil() as i64 + margin > n {
                         break;
                     }
@@ -1416,7 +1580,7 @@ impl Tuner {
                         p.locked = false;
                     }
                     let s = self.ps.next_syn.round() as i64;
-                    let t = s - self.ps.off.round() as i64;
+                    let t = s - round(self.ps.off);
                     if self.ps.last_mark < t + (period * 0.5) as i64 {
                         if !due {
                             break;
@@ -1444,7 +1608,7 @@ impl Tuner {
                     p.locked = false;
                 }
                 let per = self.uv_period;
-                let a = s - self.ps.off.round() as i64;
+                let a = s - round(self.ps.off);
                 if a + per as i64 + margin > n {
                     break;
                 }
@@ -1458,7 +1622,7 @@ impl Tuner {
             }
         }
         if self.mix > 0.5 {
-            self.out_t = (read - self.ps.off.round() as i64) as f64;
+            self.out_t = (read - round(self.ps.off)) as f64;
             self.out_semi = self.ps.s2 + self.shift_semi;
         }
         // emit the sample `lat` behind the input
@@ -1468,7 +1632,7 @@ impl Tuner {
         let y = if ws > 0.25 { p.out[r] / ws } else { p.out[r] * 4.0 };
         p.out[r] = 0.0;
         p.wsum[r] = 0.0;
-        self.level(y, read - self.ps.off.round() as i64)
+        self.level(y, read - round(self.ps.off))
     }
 
     /// Keeps the PSOLA output of voiced parts at the input's level. Re-spaced grains sample the
@@ -1484,7 +1648,7 @@ impl Tuner {
         }
         p.lv_tick = (p.lv_tick + 1) % LEVEL_TICK;
         if p.lv_voiced {
-            let x = self.inp[(t_in as usize) & self.mask];
+            let x = self.inp.get(t_in);
             p.lv_in += (x * x - p.lv_in) * p.lv_c;
             p.lv_out += (y * y - p.lv_out) * p.lv_c;
             p.lv_n = p.lv_n.saturating_add(1);

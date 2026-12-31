@@ -655,10 +655,16 @@ impl VoxDsp {
     fn tune(&mut self, x: &mut [f32], voice: &mut [Voice]) {
         // the stack only needs the pitch while it runs (and Tune is the only source of it)
         let stack = self.stack_runs();
-        let steady = self.tune_want == self.tune_active && self.tune_fade >= 1.0;
-        if steady && !self.tune_active {
-            if stack {
-                voice.fill(Voice::default());
+        let voice_of = |t: &Tuner| {
+            let o = t.output_info();
+            Voice { period: if o.voiced { Some(o.period) } else { None }, voiced: o.voiced }
+        };
+        if self.tune_want == self.tune_active && self.tune_fade >= 1.0 {
+            match (self.tune_active, stack) {
+                (true, true) => self.tuner.process_block(x, |k, t| voice[k] = voice_of(t)),
+                (true, false) => self.tuner.process_block(x, |_, _| {}),
+                (false, true) => voice.fill(Voice::default()),
+                (false, false) => {}
             }
             return;
         }
@@ -678,12 +684,7 @@ impl VoxDsp {
             }
             *x *= self.tune_fade;
             if stack {
-                *voice = if self.tune_active {
-                    let o = self.tuner.output_info();
-                    Voice { period: if o.voiced { Some(o.period) } else { None }, voiced: o.voiced }
-                } else {
-                    Voice::default()
-                };
+                *voice = if self.tune_active { voice_of(&self.tuner) } else { Voice::default() };
             }
         }
     }
