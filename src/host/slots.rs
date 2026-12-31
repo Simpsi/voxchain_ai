@@ -185,7 +185,7 @@ pub struct HostSlots {
     setup: Mutex<Option<(f64, HostMode)>>,
     /// VoxChain is processing (between activate and deactivate)
     processing: AtomicBool,
-    /// a hosted plugin's own window changed its state (set by the audio thread)
+    /// the slots or the state of a hosted plugin changed: the project needs saving
     dirty: Arc<AtomicBool>,
     jobs: Mutex<VecDeque<SlotJob>>,
     /// the latest queued restore, until it ran (a save in between stores this)
@@ -425,7 +425,8 @@ impl HostSlots {
         }
     }
 
-    /// Whether a hosted plugin's own window changed its state since the last call.
+    /// Whether the user changed the slots or a hosted plugin's own window its state since the
+    /// last call.
     pub fn take_dirty(&self) -> bool {
         self.dirty.load(Ordering::Relaxed) && self.dirty.swap(false, Ordering::AcqRel)
     }
@@ -568,18 +569,28 @@ impl HostSlots {
         *slot.cfg.lock() = cfg;
     }
 
+    /// GUI: the user moved the slot.
     pub fn set_pos(&self, i: usize, pos: SlotPos) {
         if let Some(s) = self.slots.get(i) {
             s.pos.store(pos as u8, Ordering::Relaxed);
             s.cfg.lock().pos = pos;
+            self.changed();
         }
     }
 
+    /// GUI: the user switched the slot off or on.
     pub fn set_bypass(&self, i: usize, bypass: bool) {
         if let Some(s) = self.slots.get(i) {
             s.bypass.store(bypass, Ordering::Relaxed);
             s.cfg.lock().bypass = bypass;
+            self.changed();
         }
+    }
+
+    /// The user changed the slots. They are no parameters, so FL only asks to save the project
+    /// if it is told (the audio thread does that, see [`take_dirty`](Self::take_dirty)).
+    fn changed(&self) {
+        self.dirty.store(true, Ordering::Release);
     }
 
     /// Cheap (called several times per frame): copies only small fields.
@@ -740,11 +751,17 @@ impl HostSlots {
             SlotJob::Load { path, class_name, pos, label } => match self.first_free() {
                 None => self.notice("Alle 4 Plugin-Slots sind belegt".into(), false),
                 Some(i) => match self.load(i, &path, class_name.as_deref(), pos) {
-                    Ok(name) => self.notice(format!("✔ {name} geladen ({})", pos.label()), true),
+                    Ok(name) => {
+                        self.changed();
+                        self.notice(format!("✔ {name} geladen ({})", pos.label()), true)
+                    }
                     Err(e) => self.notice(format!("{label}: {e}"), false),
                 },
             },
-            SlotJob::Unload(i) => self.unload(i),
+            SlotJob::Unload(i) => {
+                self.unload(i);
+                self.changed();
+            }
             SlotJob::SavePreset { spec, dir } => match user_presets::save_in(&dir, &spec, self.collect()) {
                 Ok(_) => self.notices.lock().push(SlotNotice {
                     text: format!("✔ Preset „{}“ gespeichert", spec.name),
@@ -768,6 +785,7 @@ impl HostSlots {
                     }
                 }
                 if let Some(name) = label {
+                    self.changed();
                     let failed = self.slots.iter().filter(|s| s.error.lock().is_some()).count();
                     if failed > 0 {
                         self.notice(format!("„{name}“ geladen, {failed} von {n} Plugins fehlen"), false);
@@ -944,9 +962,10 @@ impl HostSlots {
                 if let Some(inst) = inst {
                     inst.set_state(&unb64(&cfg.comp_state), &unb64(&cfg.ctrl_state));
                 }
-                self.set_pos(i, cfg.pos);
-                self.set_bypass(i, cfg.bypass);
+                self.slots[i].pos.store(cfg.pos as u8, Ordering::Relaxed);
+                self.slots[i].bypass.store(cfg.bypass, Ordering::Relaxed);
                 let mut cur = self.slots[i].cfg.lock();
+                (cur.pos, cur.bypass) = (cfg.pos, cfg.bypass);
                 cur.comp_state = cfg.comp_state.clone();
                 cur.ctrl_state = cfg.ctrl_state.clone();
                 continue;
@@ -1191,6 +1210,32 @@ mod tests {
         assert!(!slots.view(0).used && !slots.pending());
         slots.configure(48000.0);
         assert!(slots.exclusive().is_some());
+    }
+
+    #[test]
+    fn slot_changes_by_the_user_mark_the_project_as_changed() {
+        let slots = HostSlots::new_shared();
+        let gone = SlotConfig { path: "/nowhere/Gone.vst3".into(), name: "Gone".into(), bypass: true, pos: SlotPos::Post, ..Default::default() };
+        // the host loads a project: nothing to save
+        slots.restore_from_host(vec![gone.clone()]);
+        assert!(!slots.take_dirty());
+        // the user changes something: FL has to ask before it closes the project
+        slots.set_bypass(0, false);
+        assert!(slots.take_dirty() && !slots.take_dirty());
+        slots.set_pos(0, SlotPos::Mid);
+        assert!(slots.take_dirty());
+        slots.post(SlotJob::Unload(0));
+        slots.run_deferred();
+        assert!(slots.take_dirty());
+        // a preset brings its plugins
+        slots.post(SlotJob::Restore { cfgs: vec![gone.clone()], label: Some("Lead".into()) });
+        slots.run_deferred();
+        assert!(slots.take_dirty());
+        // a project load that had to wait, and a load that failed
+        slots.enqueue(SlotJob::Restore { cfgs: vec![gone], label: None });
+        slots.post(SlotJob::Load { path: "/nowhere/Else.vst3".into(), class_name: None, pos: SlotPos::Pre, label: "Else".into() });
+        slots.run_deferred();
+        assert!(!slots.take_dirty());
     }
 
     #[test]

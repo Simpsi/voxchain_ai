@@ -485,7 +485,7 @@ impl Plugin for VoxChain {
             context.set_latency_samples(l);
             self.shared.latency.store(l, Ordering::Relaxed);
         }
-        // a hosted plugin's own window changed its settings: the project needs saving
+        // the slots or a hosted plugin's settings changed: the project needs saving
         if slots.take_dirty() {
             if let Some(h) = &self.hooks {
                 h.mark_dirty();
