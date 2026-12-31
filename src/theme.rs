@@ -40,7 +40,7 @@ pub const LED_RED: Color32 = rgb(0xFF, 0x4F, 0x6D);
 /// Status colours, light enough for the purple shell.
 pub const GOOD: Color32 = rgb(0xB8, 0xF5, 0xCC);
 pub const WARN: Color32 = rgb(0xFF, 0xD3, 0x9A);
-pub const BAD: Color32 = rgb(0xFF, 0xB0, 0xBE);
+pub const BAD: Color32 = rgb(0xFF, 0xC0, 0xCB);
 /// Background of windows and popups.
 pub const WINDOW: Color32 = rgb(0x4A, 0x31, 0x96);
 const SHADE: Color32 = rgb(18, 6, 52);
@@ -331,6 +331,11 @@ pub enum Btn {
     Chip,
 }
 
+/// How much of its text colour a disabled key keeps (about 3:1 on the brightest part of the shell).
+const DISABLED_KEY_TEXT: f32 = 0.7;
+/// The same for the names of knobs in a module that is off.
+const OFF_LABEL: f32 = 0.6;
+
 struct KeyLook {
     top: Color32,
     bottom: Color32,
@@ -384,8 +389,8 @@ fn draw_key(painter: &Painter, rect: Rect, kind: Btn, base: Color32, resp: &Resp
         bottom = over(bottom, Color32::WHITE, 0.08);
     }
     if !enabled {
-        top = over(base, top, 0.45);
-        bottom = over(base, bottom, 0.45);
+        top = over(base, top, 0.2);
+        bottom = over(base, bottom, 0.2);
     }
     gradient_rrect(painter, face, r, top, bottom);
     if kind == Btn::Chip {
@@ -397,7 +402,7 @@ fn draw_key(painter: &Painter, rect: Rect, kind: Btn, base: Color32, resp: &Resp
             Stroke::new(1.0, with_alpha(Color32::WHITE, if enabled { k.gloss } else { k.gloss * 0.4 })),
         );
     }
-    (face, if enabled { k.text } else { over(base, k.text, 0.5) })
+    (face, if enabled { k.text } else { over(base, k.text, DISABLED_KEY_TEXT) })
 }
 
 pub fn button(ui: &mut Ui, text: &str, kind: Btn, enabled: bool, min_width: f32) -> Response {
@@ -685,7 +690,7 @@ pub fn knob_with<P: Param>(
         None => de_decimal(&p.normalized_value_to_string(norm, true)),
     };
     let y = rect.top() + d + 5.0 + 7.0;
-    let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, 0.5) };
+    let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, OFF_LABEL) };
     match mode {
         KnobLabel::Hover if touched => {
             painter.text(pos2(c.x, y), Align2::CENTER_CENTER, value(), bold(12.0), CANDY_LIGHT);

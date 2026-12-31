@@ -1809,13 +1809,15 @@ impl VoxGui {
         let inner = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 3.0), pos2(r.right() - right, r.bottom() - 3.0));
         let mut enter = false;
         ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)), |ui| {
+            // egui paints hints in the weak text colour, whatever colour the hint itself has
+            ui.visuals_mut().weak_text_color = Some(LCD_DIM);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.prompt)
                     .id_salt("prompt")
                     .frame(egui::Frame::NONE)
                     .font(lcd_font(22.0))
                     .text_color(LCD_INK)
-                    .hint_text(RichText::new("Wie soll deine Stimme klingen?").font(lcd_font(22.0)).color(LCD_FAINT))
+                    .hint_text(RichText::new("Wie soll deine Stimme klingen?").font(lcd_font(22.0)))
                     .desired_width(inner.width()),
             );
             enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2320,7 +2322,7 @@ impl VoxGui {
         for (k, (label, v)) in [("In", v_in), ("Out", v_out), ("Beat", v_beat)].into_iter().enumerate() {
             let mr = meter(k);
             lcd_meter(&painter, mr, v);
-            painter.text(pos2(mr.center().x, mr.bottom() + 11.0), Align2::CENTER_CENTER, label, bold(10.5), TEXT_FAINT);
+            painter.text(pos2(mr.center().x, mr.bottom() + 11.0), Align2::CENTER_CENTER, label, bold(10.5), TEXT_DIM);
         }
 
         // what actually arrives on the sidechain, so a broken FL routing can be told apart
