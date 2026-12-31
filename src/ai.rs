@@ -1475,7 +1475,13 @@ fn loose_number(s: &str, key: &str) -> Option<f64> {
         .map(|(i, _)| i)
         .unwrap_or(t.len());
     let x: f64 = t[..end].parse().ok()?;
-    let factor = match t[end..].trim().trim_end_matches('.') {
+    let unit = t[end..].trim().trim_end_matches('.');
+    // "12.000 Hz" is twelve thousand: nobody writes a frequency or a time with three decimals
+    let thousands = matches!(unit, "" | "hz" | "ms")
+        && (key.ends_with("_hz") || key.ends_with("_ms"))
+        && t[..end].split_once('.').is_some_and(|(a, b)| b.len() == 3 && !a.trim_start_matches(['-', '+', '0']).is_empty());
+    let x = if thousands { 1000.0 * x } else { x };
+    let factor = match unit {
         "" | "db" | "dbfs" | "hz" | "%" | "pct" | "prozent" | "percent" | "ct" | "cent" | "cents" | "st" | "semi"
         | "semitones" | "halbtöne" | "x" | "db/oct" | "db/okt" => 1.0,
         "khz" | "k" => 1000.0,
@@ -2731,6 +2737,10 @@ mod tests {
         assert_eq!(parse_slope("12 dB/oct"), Some(Slope::Db12));
         assert_eq!(loose_number("1/4", "time_ms"), None);
         assert_eq!(loose_number("+2 st", "pitch_semi"), Some(2.0));
+        // thousands written with a point or comma, not decimals
+        for (t, k, want) in [("12.000 Hz", "air_hz", 12000.0), ("3,200", "presence_hz", 3200.0), ("1.500 ms", "time_ms", 1500.0), ("0.050 ms", "attack_ms", 0.05), ("2.125 kHz", "mid_hz", 2125.0), ("1.250", "mid_q", 1.25)] {
+            assert_eq!(loose_number(t, k), Some(want), "{t}");
+        }
         // nothing usable at all
         let e = parse_pasted("{\"tune\": {\"key\": \"Q\"}}", &ChainSpec::default()).unwrap_err();
         assert!(e.contains("tune.key"), "{e}");
