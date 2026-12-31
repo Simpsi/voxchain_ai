@@ -79,7 +79,24 @@ VOXCHAIN_TEST_VST3=/tmp/vc/VoxChain.vst3 cargo test --release --features test-ho
 ```
 src/
 ├── lib.rs             Plugin, Audio-Callback, Latenz
-├── gui.rs             Oberfläche (egui)
+├── gui/               Oberfläche (egui)
+│   ├── mod.rs         Zustand, Aufbau eines Bildes, Fenster auf/zu
+│   ├── editor.rs      Editor-Fenster für den Host (Größe, DPI, Zoom)
+│   ├── header.rs      Preset-Display, Undo, A/B, Prompt-Zeile, Chips
+│   ├── preset_menu.rs Preset-Menü und „Preset speichern“
+│   ├── rack.rs        Modulreihe mit den drei Hauptknöpfen
+│   ├── slots.rs       eigene Plugins in der Modulreihe
+│   ├── detail.rs      Einstellungs-Fenster der Module
+│   ├── level.rs       Input/Output, Meter, Beat-Check, Auto-Level
+│   ├── analysis.rs    Analyse-Display und Tipps
+│   ├── mic_profile.rs Mikro-Profil
+│   ├── info.rs        Chain-Info und eigene Plugins der Chain
+│   ├── settings.rs    Einstellungen und „Meine Plugins“
+│   ├── help.rs        Hilfe
+│   ├── status.rs      Statuszeile und Meldung
+│   ├── chain.rs       laden, anwenden, Undo, A/B, KI-Anfragen (ohne Zeichnen)
+│   ├── text.rs        Zahlen, Tonarten und Werte als Text
+│   └── widgets.rs     Bausteine: Raster, Dropdowns, Zeilen, Fokus
 ├── theme.rs           „Clear Grape“-Design: Gehäuse, Displays, Tasten, Knöpfe, Meter
 ├── check.rs           Tipps ohne KI
 ├── mic.rs             Mikro-Profil

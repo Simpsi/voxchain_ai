@@ -259,7 +259,7 @@ impl SpectrumView {
             }
         }
         for (f, t) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
-            p.text(pos2(x_of(f) + 4.0, inner.bottom() - 2.0), Align2::LEFT_BOTTOM, t, lcd_font(16.0), LCD_FAINT);
+            p.text(pos2(x_of(f) + 4.0, inner.bottom() - 2.0), Align2::LEFT_BOTTOM, t, lcd_font(16.0), LCD_DIM);
         }
 
         let pts = |c: &[f32]| -> Vec<egui::Pos2> { self.freqs.iter().zip(c).map(|(&f, &d)| pos2(x_of(f), y_of(d))).collect() };
@@ -286,7 +286,7 @@ impl SpectrumView {
         // legend and the live margin
         let lg = inner.left_top() + vec2(11.0, 5.0);
         let r = p.text(lg, Align2::LEFT_TOP, "Stimme", lcd_font(19.0), LCD_INK);
-        p.text(pos2(r.right() + 14.0, lg.y), Align2::LEFT_TOP, "Beat", lcd_font(19.0), LCD_FAINT);
+        p.text(pos2(r.right() + 14.0, lg.y), Align2::LEFT_TOP, "Beat", lcd_font(19.0), LCD_DIM);
         let rt = inner.right_top() + vec2(-11.0, 1.0);
         match self.margin_db {
             Some(m) => {
@@ -297,7 +297,7 @@ impl SpectrumView {
                 p.text(pos2(rt.x, r.bottom() - 4.0), Align2::RIGHT_TOP, words, lcd_font(17.0), LCD_DIM);
             }
             None if !self.vocal_on && !self.beat_on => {
-                p.text(inner.center(), Align2::CENTER_CENTER, "kein Signal", lcd_font(20.0), LCD_FAINT);
+                p.text(inner.center(), Align2::CENTER_CENTER, "kein Signal", lcd_font(20.0), LCD_DIM);
             }
             None => {}
         }

@@ -40,7 +40,7 @@ pub const LED_RED: Color32 = rgb(0xFF, 0x4F, 0x6D);
 /// Status colours, light enough for the purple shell.
 pub const GOOD: Color32 = rgb(0xB8, 0xF5, 0xCC);
 pub const WARN: Color32 = rgb(0xFF, 0xD3, 0x9A);
-pub const BAD: Color32 = rgb(0xFF, 0xB0, 0xBE);
+pub const BAD: Color32 = rgb(0xFF, 0xC0, 0xCB);
 /// Background of windows and popups.
 pub const WINDOW: Color32 = rgb(0x4A, 0x31, 0x96);
 const SHADE: Color32 = rgb(18, 6, 52);
@@ -306,6 +306,44 @@ pub fn emboss_text(painter: &Painter, pos: Pos2, align: Align2, text: &str, font
     painter.text(pos, align, text, font, color)
 }
 
+/// Width of one line of text.
+pub fn text_width(painter: &Painter, text: &str, font: &FontId) -> f32 {
+    painter.layout_no_wrap(text.to_string(), font.clone(), Color32::PLACEHOLDER).size().x
+}
+
+/// `text`, cut with "…" so it fits into `max_w`.
+pub fn fit_text(painter: &Painter, text: &str, font: FontId, max_w: f32) -> String {
+    if text_width(painter, text, &font) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let t: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
+        if text_width(painter, &t, &font) <= max_w {
+            return t;
+        }
+    }
+    "…".into()
+}
+
+/// Font size between `min` and `max` at which `text` fits into `max_w`.
+pub fn fit_size(painter: &Painter, text: &str, font: FontId, max_w: f32, max: f32, min: f32) -> f32 {
+    let w = text_width(painter, text, &FontId::new(max, font.family.clone()));
+    if w <= max_w {
+        max
+    } else {
+        (max * max_w / w).floor().max(min)
+    }
+}
+
+/// `font`, made smaller (down to 9 px) until `text` fits into `max_w`.
+pub fn fit_font(painter: &Painter, text: &str, font: FontId, max_w: f32) -> FontId {
+    let size = fit_size(painter, text, font.clone(), max_w, font.size, 9.0);
+    FontId::new(size, font.family)
+}
+
 /// Text turned by 90° (reads bottom to top), centred on `center`.
 pub fn vertical_text(painter: &Painter, center: Pos2, text: &str, font: FontId, color: Color32) {
     let galley = painter.layout_no_wrap(text.to_string(), font, color);
@@ -330,6 +368,11 @@ pub enum Btn {
     /// small recessed pill
     Chip,
 }
+
+/// How much of its text colour a disabled key keeps (about 3:1 on the brightest part of the shell).
+const DISABLED_KEY_TEXT: f32 = 0.7;
+/// The same for the names of knobs in a module that is off.
+const OFF_LABEL: f32 = 0.6;
 
 struct KeyLook {
     top: Color32,
@@ -384,8 +427,8 @@ fn draw_key(painter: &Painter, rect: Rect, kind: Btn, base: Color32, resp: &Resp
         bottom = over(bottom, Color32::WHITE, 0.08);
     }
     if !enabled {
-        top = over(base, top, 0.45);
-        bottom = over(base, bottom, 0.45);
+        top = over(base, top, 0.2);
+        bottom = over(base, bottom, 0.2);
     }
     gradient_rrect(painter, face, r, top, bottom);
     if kind == Btn::Chip {
@@ -397,7 +440,7 @@ fn draw_key(painter: &Painter, rect: Rect, kind: Btn, base: Color32, resp: &Resp
             Stroke::new(1.0, with_alpha(Color32::WHITE, if enabled { k.gloss } else { k.gloss * 0.4 })),
         );
     }
-    (face, if enabled { k.text } else { over(base, k.text, 0.5) })
+    (face, if enabled { k.text } else { over(base, k.text, DISABLED_KEY_TEXT) })
 }
 
 pub fn button(ui: &mut Ui, text: &str, kind: Btn, enabled: bool, min_width: f32) -> Response {
@@ -582,6 +625,9 @@ pub enum KnobLabel {
     Always,
 }
 
+/// Centre of a knob's name below the lower edge of the knob.
+pub const KNOB_NAME_DY: f32 = 12.0;
+
 /// Knob for any parameter: drag up/down (Shift = fine), wheel, double-click = default.
 /// Stepped parameters (modes, sync values) also step with a click.
 pub fn knob<P: Param>(ui: &mut Ui, setter: &ParamSetter, p: &P, label: &str, enabled: bool, d: f32, mode: KnobLabel) -> Response {
@@ -640,7 +686,7 @@ pub fn knob_with<P: Param>(
         }
         Some(n) if n > 0 && resp.hovered() => {
             // wheel: one step per notch, collected so touchpads don't race through the list
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let (scroll, _) = wheel(ui);
             if scroll.abs() > 0.1 {
                 let key = id.with("wheel");
                 let acc = ui.data(|m| m.get_temp::<f32>(key)).unwrap_or(0.0) + scroll;
@@ -659,15 +705,13 @@ pub fn knob_with<P: Param>(
             }
         }
         None if resp.double_clicked() => {
-            setter.begin_set_parameter(p);
-            setter.set_parameter(p, p.default_plain_value());
-            setter.end_set_parameter(p);
+            set_param(setter, p, p.default_plain_value());
         }
         None if resp.hovered() => {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let (scroll, fine) = wheel(ui);
             if scroll.abs() > 0.1 {
                 setter.begin_set_parameter(p);
-                setter.set_parameter_normalized(p, (norm + scroll * 0.0015).clamp(0.0, 1.0));
+                setter.set_parameter_normalized(p, (norm + scroll * if fine { 0.0003 } else { 0.0015 }).clamp(0.0, 1.0));
                 setter.end_set_parameter(p);
             }
         }
@@ -684,11 +728,14 @@ pub fn knob_with<P: Param>(
         Some(f) => f(p.preview_plain(norm)),
         None => de_decimal(&p.normalized_value_to_string(norm, true)),
     };
-    let y = rect.top() + d + 5.0 + 7.0;
-    let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, 0.5) };
+    let y = rect.top() + d + KNOB_NAME_DY;
+    let name_col = if enabled { TEXT_DIM } else { with_alpha(TEXT_DIM, OFF_LABEL) };
     match mode {
         KnobLabel::Hover if touched => {
-            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, value(), bold(12.0), CANDY_LIGHT);
+            // "1/4 punktiert" is wider than a module
+            let v = value();
+            let font = fit_font(&painter, &v, bold(12.0), rect.width() + 2.0);
+            painter.text(pos2(c.x, y), Align2::CENTER_CENTER, v, font, CANDY_LIGHT);
         }
         KnobLabel::Hover => {
             painter.text(pos2(c.x, y), Align2::CENTER_CENTER, label, body(12.0), name_col);
@@ -699,6 +746,26 @@ pub fn knob_with<P: Param>(
         }
     }
     resp
+}
+
+/// Sets a parameter as one complete gesture, so the host records it.
+pub fn set_param<P: Param>(setter: &ParamSetter, p: &P, v: P::Plain) {
+    setter.begin_set_parameter(p);
+    setter.set_parameter(p, v);
+    setter.end_set_parameter(p);
+}
+
+/// Wheel movement over a knob, and whether Shift makes it fine (egui turns the wheel sideways
+/// while Shift is held).
+fn wheel(ui: &Ui) -> (f32, bool) {
+    ui.input(|i| {
+        let d = i.smooth_scroll_delta;
+        if i.modifiers.shift {
+            (d.x + d.y, true)
+        } else {
+            (d.y, false)
+        }
+    })
 }
 
 /// German decimal comma: "5.0 ms" -> "5,0 ms" (only points between two digits).
@@ -743,8 +810,10 @@ pub fn led_text_pill(painter: &Painter, rect: Rect, on: bool, base: Color32, hov
     let lr = (rect.height() * 0.2).max(2.5);
     let c = pos2(rect.left() + r, rect.center().y);
     led(painter, c, lr, on);
-    let tx = (c.x + lr + rect.right() - r * 0.6) * 0.5;
-    painter.text(pos2(tx, rect.center().y), Align2::CENTER_CENTER, text, bold(11.0), if on { TEXT } else { TEXT_FAINT });
+    // centred between the LED (with its glow) and the right end
+    let (x0, x1) = (c.x + lr * 1.8, rect.right() - r * 0.6);
+    let font = fit_font(painter, text, bold(11.0), x1 - x0);
+    painter.text(pos2((x0 + x1) * 0.5, rect.center().y), Align2::CENTER_CENTER, text, font, if on { TEXT } else { TEXT_FAINT });
     if hover {
         painter.rect_stroke(rect, cr(r), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.30)), StrokeKind::Inside);
     }
@@ -768,9 +837,7 @@ pub fn switch(ui: &mut Ui, setter: &ParamSetter, p: &BoolParam, size: Vec2) -> R
     let on = p.value();
     let resp = led_toggle(ui, on, size);
     if resp.clicked() {
-        setter.begin_set_parameter(p);
-        setter.set_parameter(p, !on);
-        setter.end_set_parameter(p);
+        set_param(setter, p, !on);
     }
     resp
 }
@@ -812,7 +879,11 @@ pub fn lcd_meter(painter: &Painter, rect: Rect, lin: f32) {
 
 /// Column header inside the preset menu.
 pub fn menu_header(ui: &mut Ui, title: &str) {
-    ui.label(egui::RichText::new(title).font(bold(12.0)).color(TEXT_FAINT));
+    ui.horizontal(|ui| {
+        // in line with the text of the entries below
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.label(egui::RichText::new(title).font(bold(12.0)).color(TEXT_FAINT));
+    });
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, with_alpha(Color32::WHITE, 0.18)));
 }
@@ -859,6 +930,9 @@ pub fn apply_visuals(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
+        // always visible: egui's default shows them under the mouse only, and a list that happens
+        // to end between two lines (help, presets) looked complete
+        s.spacing.scroll = egui::style::ScrollStyle { foreground_color: true, dormant_background_opacity: 0.0, dormant_handle_opacity: 0.35, ..egui::style::ScrollStyle::thin() };
         s.text_styles.insert(egui::TextStyle::Body, body(13.5));
         s.text_styles.insert(egui::TextStyle::Button, body(13.5));
         s.text_styles.insert(egui::TextStyle::Heading, bold(18.0));
