@@ -17,7 +17,7 @@ pub mod space;
 pub mod tune;
 pub mod util;
 
-use crate::model::{AnalogType, DelayMode, SatType, Settings, Slope};
+use crate::model::{AnalogType, DelayMode, FxType, SatType, Settings, Slope};
 use analyzer::{clean, AnalysisSummary, Analyzer, MAX_SAMPLE};
 use color::{CleanEq, CleanEqSettings, SatMode, Saturator, ToneEq, ToneSettings};
 use dynamics::{CompStyle, Compressor, DeEsser, Gate, Limiter, Rider, Suppressor};
@@ -96,6 +96,50 @@ impl Enable {
     }
 }
 
+/// The switches that are automated for single words: Throw and the two effects. The automation
+/// comes with the input, the effects sit behind Tune's latency, so a change waits until the audio
+/// it belongs to gets there.
+#[derive(Default)]
+struct WordSwitches {
+    asked: [bool; 3],
+    now: [bool; 3],
+    /// samples through the effects since the last reset
+    clock: u64,
+    /// changes on their way: when they are due, and the switches from then on
+    waiting: [(u64, [bool; 3]); 16],
+    len: usize,
+}
+
+impl WordSwitches {
+    /// The switches as asked for now; returns the ones for the audio at the effects, `delay`
+    /// samples behind.
+    fn set(&mut self, want: [bool; 3], delay: usize) -> [bool; 3] {
+        if want != self.asked {
+            self.asked = want;
+            if self.len == self.waiting.len() {
+                self.next();
+            }
+            self.waiting[self.len] = (self.clock + delay as u64, want);
+            self.len += 1;
+        }
+        // before the first sample there is no audio to wait for
+        while self.len > 0 && (self.clock == 0 || self.waiting[0].0 <= self.clock) {
+            self.next();
+        }
+        self.now
+    }
+
+    fn next(&mut self) {
+        self.now = self.waiting[0].1;
+        self.waiting.copy_within(1..self.len, 0);
+        self.len -= 1;
+    }
+
+    fn reset(&mut self) {
+        *self = Self { asked: self.asked, now: self.asked, ..Self::default() };
+    }
+}
+
 /// Runs one serial module with its bypass crossfade; a module that comes back from a full bypass
 /// starts from a clean state (no old envelope, filter memory or gain reduction). Extra arguments
 /// go to the module's `process` after the sample.
@@ -158,6 +202,9 @@ pub struct VoxDsp {
     throw_send: ThrowSend,
     /// the "Throw" switch, for automation: not a setting, so presets and the AI leave it alone
     throw_now: bool,
+    word: WordSwitches,
+    /// latency in front of the effects (samples)
+    fx_lag: usize,
     /// listen to what Smooth removes: on / crossfade
     sm_listen: bool,
     sm_listen_mix: f32,
@@ -232,6 +279,8 @@ impl VoxDsp {
             delay: StereoDelay::new(sr),
             throw_send: ThrowSend::new(sr),
             throw_now: false,
+            word: WordSwitches::default(),
+            fx_lag: 0,
             sm_listen: false,
             sm_listen_mix: 0.0,
             reverb: Reverb::new(sr),
@@ -294,6 +343,7 @@ impl VoxDsp {
         self.ducker.reset();
         self.delay.reset();
         self.throw_send.reset();
+        self.word.reset();
         self.reverb.reset();
         self.lim.reset();
     }
@@ -386,9 +436,11 @@ impl VoxDsp {
             d.detune_cents,
         );
 
-        for (unit, f) in self.fx.iter_mut().zip([&s.fx1, &s.fx2]) {
+        let [throw_now, on1, on2] = self.word.set([self.throw_now, s.fx1.enabled, s.fx2.enabled], self.fx_lag);
+        for (unit, (f, on)) in self.fx.iter_mut().zip([(&s.fx1, on1), (&s.fx2, on2)]) {
             let p = FxParams {
-                on: f.enabled,
+                // the stutter plans its first slice itself, from the host's position
+                on: on || (f.enabled && f.kind == FxType::Stutter),
                 kind: f.kind,
                 beats: f.rate.beats(),
                 amount: f.amount_pct / 100.0,
@@ -419,7 +471,7 @@ impl VoxDsp {
             DelayMode::Reverse => space::DelayMode::Reverse,
         };
         self.delay.set_mode(mode);
-        self.throw_send.set(self.throw_now, time_s, d.feedback_pct / 100.0, d.mix_pct / 100.0, d.pingpong, d.hpf_hz, d.lpf_hz, mode);
+        self.throw_send.set(throw_now, time_s, d.feedback_pct / 100.0, d.mix_pct / 100.0, d.pingpong, d.hpf_hz, d.lpf_hz, mode);
         self.delay.set_throw(d.throw_pct / 100.0, d.throw_beats, tempo);
 
         self.rev_on = s.reverb.enabled;
@@ -445,6 +497,7 @@ impl VoxDsp {
     /// `latency` = samples until its audio reaches the effects (what comes after them delays the
     /// effects along with the voice). Takes effect with the next `set`.
     pub fn set_song_pos(&mut self, beats: Option<f64>, tempo: f64, latency: usize) {
+        self.fx_lag = latency;
         self.song = beats.filter(|b| b.is_finite()).map(|host| SongPos {
             host,
             heard: host - latency as f64 / self.sr as f64 * tempo.max(20.0) / 60.0,
@@ -653,6 +706,7 @@ impl VoxDsp {
     /// mono sum also feeds delay and reverb. They skip the doubler: it puts its input in the
     /// centre, which would fold the layers' panning, and they carry their own drift and spread.
     pub fn stage_space(&mut self, x: f32, voice: Voice) -> (f32, f32) {
+        self.word.clock += 1;
         let stack = if self.stack_on || self.stacker.is_active() {
             if std::mem::take(&mut self.stack_idle) {
                 // nothing was written while it was off: forget the old audio
@@ -1090,6 +1144,54 @@ mod tests {
             let edge = |step: i64| (0..12_000i64).find(|k| level((quietest as i64 + k * step) as usize) > 0.05).unwrap();
             let off = (edge(1) - edge(-1)) as f32 / 2.0 / 48.0;
             assert!(off.abs() < 0.3, "tune {tune}: {off} ms off the beat");
+        }
+    }
+
+    /// "Throw" and the effect switches are automated for single words. The automation comes with
+    /// the input, the effects sit behind Tune's latency: without waiting for the audio they took
+    /// the end of the word before along and missed the last 46 ms of the word.
+    #[test]
+    fn word_switches_meet_their_word() {
+        use crate::model::{DelaySync, FxRate, FxS, FxType};
+        // clicks every 5 ms; the switch is on from 0.5 to 0.8 s
+        let (from, to, n) = (24_000usize, 38_400usize, 100_000usize);
+        for tune in [false, true] {
+            for fx in [false, true] {
+                let mut s = Settings::default();
+                s.eq.enabled = false;
+                s.limiter.enabled = false;
+                s.tune.enabled = tune;
+                (s.delay.sync, s.delay.feedback_pct) = (DelaySync::Half, 0.0);
+                let mut lat = 0;
+                let mut run = |switch: bool| -> Vec<f32> {
+                    let mut dsp = VoxDsp::new(48000.0);
+                    dsp.set(&s, 120.0);
+                    dsp.settle();
+                    lat = dsp.latency();
+                    (0..n)
+                        .map(|i| {
+                            if i % 64 == 0 {
+                                let on = switch && (from..to).contains(&i);
+                                let mut t = s;
+                                t.fx1 = FxS { enabled: on && fx, kind: FxType::Phone, rate: FxRate::Quarter, amount_pct: 100.0, color_pct: 0.0, mix_pct: 100.0 };
+                                dsp.set_throw_now(on && !fx);
+                                dsp.set_song_pos(None, 120.0, dsp.latency_before_effects());
+                                dsp.set(&t, 120.0);
+                            }
+                            let x = if i % 240 == 0 { 0.5 } else { 0.0 };
+                            dsp.process(x, x, (0.0, 0.0)).0
+                        })
+                        .collect()
+                };
+                let (dry, wet) = (run(false), run(true));
+                // a half note at 120 BPM later for the throw
+                let base = (from + lat + if fx { 0 } else { 48_000 }) as f32;
+                let differs = |i: &usize| (dry[*i] - wet[*i]).abs() > 0.02;
+                let first = ((0..n).find(differs).unwrap() as f32 - base) / 48.0;
+                let last = ((0..n).rev().find(differs).unwrap() as f32 - base) / 48.0;
+                // (the send fades in and out over 8 ms)
+                assert!((0.0..=6.0).contains(&first) && (294.0..=310.0).contains(&last), "tune {tune}, effect {fx}: {first:.0} to {last:.0} of 0 to 300 ms");
+            }
         }
     }
 
