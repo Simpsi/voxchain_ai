@@ -11,31 +11,38 @@
 
 use super::biquad::{Biquad, Coeffs};
 
-/// Sum of squared differences. Eight independent partial sums let the compiler use SIMD
-/// (a single running float sum can't be vectorised without changing the rounding order).
+/// Sums of squared differences of `LAGS` pairs of equally long slices. Eight independent partial
+/// sums each let the compiler use SIMD (a single running float sum can't be vectorised without
+/// changing the rounding order); four pairs at once keep the CPU busy while each sum waits for its
+/// last addition.
 #[inline]
-fn sq_diff(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    let mut acc = [0.0f32; 8];
-    let mut ca = a.chunks_exact(8);
-    let mut cb = b.chunks_exact(8);
-    for (pa, pb) in (&mut ca).zip(&mut cb) {
-        for k in 0..8 {
-            let d = pa[k] - pb[k];
-            acc[k] += d * d;
+fn sq_diffs(a: [&[f32]; LAGS], b: [&[f32]; LAGS]) -> [f32; LAGS] {
+    let n = a[0].len();
+    let (a, b) = (a.map(|a| a[..n].as_chunks::<8>()), b.map(|b| b[..n].as_chunks::<8>()));
+    let mut acc = [[0.0f32; 8]; LAGS];
+    for at in 0..n / 8 {
+        for i in 0..LAGS {
+            let (a, b) = (&a[i].0[at], &b[i].0[at]);
+            let d: [f32; 8] = std::array::from_fn(|k| a[k] - b[k]);
+            acc[i] = std::array::from_fn(|k| acc[i][k] + d[k] * d[k]);
         }
     }
-    let mut s = (acc[0] + acc[4]) + (acc[1] + acc[5]) + (acc[2] + acc[6]) + (acc[3] + acc[7]);
-    for (p, q) in ca.remainder().iter().zip(cb.remainder()) {
-        let d = p - q;
-        s += d * d;
-    }
-    s
+    std::array::from_fn(|i| total(&acc[i], a[i].1, b[i].1))
+}
+
+/// The partial sums plus the last few samples. (Kept out of line: inlined, the compiler would
+/// vectorise across the pairs instead of along them.)
+#[inline(never)]
+fn total(acc: &[f32; 8], a: &[f32], b: &[f32]) -> f32 {
+    let s = (acc[0] + acc[4]) + (acc[1] + acc[5]) + (acc[2] + acc[6]) + (acc[3] + acc[7]);
+    a.iter().zip(b).fold(s, |s, (a, b)| s + (a - b) * (a - b))
 }
 
 pub const MIN_FREQ: f32 = 70.0;
 pub const MAX_FREQ: f32 = 1100.0;
+
+/// Lags of the difference function worked out in one go.
+const LAGS: usize = 4;
 
 /// Corner of the detector's 4th-order Butterworth low-pass.
 const LP_HZ: f32 = 1800.0;
@@ -57,7 +64,9 @@ pub struct PitchDetector {
     decim_count: usize,
     sr_d: f32,
     lp: [Biquad; 2],
+    /// ring of `size` samples, stored twice so that every stretch of it is one straight slice
     buf: Vec<f32>,
+    size: usize,
     pos: usize,
     filled: usize,
     w: usize,
@@ -66,8 +75,12 @@ pub struct PitchDetector {
     half: usize,
     hop: usize,
     hop_count: usize,
+    /// difference function of the next estimate, per lag; lags `1..=ready` are worked out already
     diff: Vec<f32>,
-    frame: Vec<f32>,
+    ready: usize,
+    /// lags the next estimate looks at (0 = silence), and the RMS of its frame
+    lags: usize,
+    rms: f32,
     n: i64,
     /// full-rate samples between the newest input sample and the centre of an estimate
     delay: f64,
@@ -96,7 +109,8 @@ impl PitchDetector {
                 Biquad::new(Coeffs::lowpass(sr, LP_HZ, 0.541)),
                 Biquad::new(Coeffs::lowpass(sr, LP_HZ, 1.307)),
             ],
-            buf: vec![0.0; size],
+            buf: vec![0.0; 2 * size],
+            size,
             pos: 0,
             filled: 0,
             w,
@@ -105,8 +119,10 @@ impl PitchDetector {
             half,
             hop: ((sr_d * 0.005) as usize).max(16),
             hop_count: 0,
-            diff: vec![0.0; tau_max + 4],
-            frame: vec![0.0; 2 * half + 2],
+            diff: vec![0.0; tau_max + 4 + LAGS],
+            ready: 0,
+            lags: 0,
+            rms: 0.0,
             n: 0,
             delay: (half * decim) as f64 + lp_delay as f64,
             prev_tau: 0.0,
@@ -145,16 +161,81 @@ impl PitchDetector {
             return None;
         }
         self.decim_count = 0;
-        let mask = self.buf.len() - 1;
-        self.pos = (self.pos + 1) & mask;
+        self.pos = (self.pos + 1) & (self.size - 1);
         self.buf[self.pos] = y;
-        self.filled = (self.filled + 1).min(self.buf.len());
+        self.buf[self.pos + self.size] = y;
+        self.filled = (self.filled + 1).min(self.size);
         self.hop_count += 1;
         if self.hop_count < self.hop || self.filled < 2 * self.half + 1 {
+            self.work_ahead();
             return None;
+        }
+        if self.hop_count > self.hop {
+            // right after a reset: nothing was worked out ahead
+            self.start_frame(0);
         }
         self.hop_count = 0;
         Some(self.detect())
+    }
+
+    /// `n` samples of the frame of the estimate due in `left` samples, from the frame's sample `at` on.
+    #[inline]
+    fn frame(&self, left: usize, at: usize, n: usize) -> &[f32] {
+        let start = (self.pos + left).wrapping_sub(2 * self.half - at) & (self.size - 1);
+        &self.buf[start..start + n]
+    }
+
+    /// Starts the frame of the estimate due in `left` samples: its level, and how many lags to
+    /// look at. While tracking, up to a bit more than an octave below the voice (cheaper; a bigger
+    /// leap down is found as soon as tracking lapses); none in silence.
+    fn start_frame(&mut self, left: usize) {
+        let mut energy = 0.0f32;
+        for v in self.frame(left, self.half - self.w / 2, self.w) {
+            energy += v * v;
+        }
+        self.rms = (energy / self.w as f32).sqrt();
+        self.ready = 0;
+        self.lags = if self.rms < 1e-4 {
+            0
+        } else if self.prev_tau > 0.0 {
+            ((self.prev_tau * 2.3) as usize).clamp(self.tau_min + 4, self.tau_max) + 1
+        } else {
+            self.tau_max + 1
+        };
+    }
+
+    /// Centred difference function for the next lags: both segments of a lag are centred on the
+    /// middle of the frame.
+    fn next_lags(&mut self, left: usize) {
+        let (tau, w) = (self.ready + 1, self.w);
+        let at = |i: usize| self.half - (w + tau + i) / 2;
+        let a = std::array::from_fn(|i| self.frame(left, at(i), w));
+        let b = std::array::from_fn(|i| self.frame(left, at(i) + tau + i, w));
+        let d = sq_diffs(a, b);
+        self.diff[tau..tau + LAGS].copy_from_slice(&d);
+        self.ready += LAGS;
+    }
+
+    /// The difference function is most of the work of an estimate. Most lags only need audio from
+    /// well before it is due, so they are worked out evenly over the samples until then instead of
+    /// all at once (which made one audio block in four much slower than the others).
+    #[inline]
+    fn work_ahead(&mut self) {
+        if self.filled < 2 * self.half + 1 {
+            return;
+        }
+        let left = self.hop - self.hop_count;
+        if self.hop_count == 1 {
+            self.start_frame(left);
+        }
+        while self.ready * self.hop < self.lags * self.hop_count && self.ready < self.lags {
+            // the later segment of the longest one has to be there already
+            let tau = self.ready + LAGS;
+            if self.half - (self.w + tau) / 2 + tau + self.w > 2 * self.half + 1 - left {
+                break;
+            }
+            self.next_lags(left);
+        }
     }
 
     fn lost(&mut self) {
@@ -165,36 +246,17 @@ impl PitchDetector {
     }
 
     fn detect(&mut self) -> PitchEstimate {
-        let mask = self.buf.len() - 1;
-        let len = 2 * self.half + 1;
-        let start = self.pos.wrapping_sub(len - 1);
-        for i in 0..len {
-            self.frame[i] = self.buf[start.wrapping_add(i) & mask];
-        }
         let time = self.n as f64 - self.delay;
-        let (c, w) = (self.half, self.w);
-        let mut energy = 0.0f32;
-        for v in &self.frame[c - w / 2..c - w / 2 + w] {
-            energy += v * v;
-        }
-        let rms = (energy / w as f32).sqrt();
+        let rms = self.rms;
         let none = PitchEstimate { freq: 0.0, clarity: 0.0, rms, time };
-        if rms < 1e-4 {
+        if self.lags == 0 {
             self.lost();
             return none;
         }
-        // while tracking, search up to a bit more than an octave below the voice (cheaper; a
-        // bigger leap down is found as soon as tracking lapses)
-        let hi = if self.prev_tau > 0.0 {
-            ((self.prev_tau * 2.3) as usize).clamp(self.tau_min + 4, self.tau_max)
-        } else {
-            self.tau_max
-        };
-        // centred difference function: both segments of every lag are centred on `c`
-        for tau in 1..=hi + 1 {
-            let s = c - (w + tau) / 2;
-            self.diff[tau] = sq_diff(&self.frame[s..s + w], &self.frame[s + tau..s + tau + w]);
+        while self.ready < self.lags {
+            self.next_lags(0);
         }
+        let hi = self.lags - 1;
         // cumulative mean normalised difference
         let mut running = 0.0f32;
         self.diff[0] = 1.0;

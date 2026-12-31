@@ -5,8 +5,9 @@
 //! rates): `reset()` only restarts a count of the samples written since, and every read of older
 //! data returns silence, exactly as if the buffer had been cleared.
 
-use super::biquad::{Biquad, Coeffs};
-use super::util::{db_to_gain, sanitize, tc_coeff, DelayLine, Rng, Smooth};
+use super::biquad::{Biquad2, Coeffs};
+use super::util::{cubic, db_to_gain, floor, sanitize, tc_coeff, DelayLine, Rng, Smooth};
+use super::{Voice, BLOCK};
 use std::f32::consts::{LN_10, LN_2, PI, SQRT_2, TAU};
 
 // ---------------------------------------------------------------------------------------------
@@ -75,15 +76,8 @@ fn read_cub(line: &DelayLine, d: f32, valid: usize) -> f32 {
     if i + 2 < valid {
         return line.read_cubic(d);
     }
-    let f = d - i as f32;
-    let xm1 = tap(line, i - 1, valid);
-    let x0 = tap(line, i, valid);
-    let x1 = tap(line, i + 1, valid);
-    let x2 = tap(line, i + 2, valid);
-    let c1 = 0.5 * (x1 - xm1);
-    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-    ((c3 * f + c2) * f + c1) * f + x0
+    let [xm1, x0, x1, x2] = [i - 1, i, i + 1, i + 2].map(|d| tap(line, d, valid));
+    cubic(xm1, x0, x1, x2, d - i as f32)
 }
 
 #[inline]
@@ -110,8 +104,8 @@ fn beats_to_seconds(beats: f32, tempo_bpm: f32) -> f32 {
 /// running biquad jump far (no zipper noise, no clicks).
 struct Filters2 {
     sr: f32,
-    hp: [Biquad; 2],
-    lp: [Biquad; 2],
+    hp: Biquad2,
+    lp: Biquad2,
     use_lp: bool,
     /// log2 of the corner frequencies, current and target
     hp_cur: f32,
@@ -129,8 +123,8 @@ impl Filters2 {
         let lp = Self::corner(sr, lp_hz.unwrap_or(20000.0));
         let mut f = Self {
             sr,
-            hp: [Biquad::default(); 2],
-            lp: [Biquad::default(); 2],
+            hp: Biquad2::default(),
+            lp: Biquad2::default(),
             use_lp: lp_hz.is_some(),
             hp_cur: hp,
             hp_tgt: hp,
@@ -171,10 +165,10 @@ impl Filters2 {
 
     fn update(&mut self) {
         let c = Coeffs::highpass(self.sr, self.hp_cur.exp2(), 0.707);
-        self.hp.iter_mut().for_each(|b| b.set(c));
+        self.hp.set([c; 2]);
         if self.use_lp {
             let c = Coeffs::lowpass(self.sr, self.lp_cur.exp2(), 0.707);
-            self.lp.iter_mut().for_each(|b| b.set(c));
+            self.lp.set([c; 2]);
         }
     }
 
@@ -204,17 +198,26 @@ impl Filters2 {
     }
 
     #[inline]
-    fn process(&mut self, ch: usize, x: f32) -> f32 {
-        let y = self.hp[ch].process(x);
+    fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+        let y = self.hp.process(x);
         if self.use_lp {
-            self.lp[ch].process(y)
+            self.lp.process(y)
         } else {
             y
         }
     }
 
+    /// A block, in place, with the glide.
+    fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
+        for (l, r) in l.iter_mut().zip(r) {
+            self.tick();
+            [*l, *r] = self.process([*l, *r]);
+        }
+    }
+
     fn reset(&mut self) {
-        self.hp.iter_mut().chain(self.lp.iter_mut()).for_each(|b| b.reset());
+        self.hp.reset();
+        self.lp.reset();
     }
 }
 
@@ -277,30 +280,52 @@ struct MicroShift {
 }
 
 impl MicroShift {
-    #[inline]
-    fn process(&mut self, line: &DelayLine, valid: usize, base: f32, cents: f32, k: &ShiftConst) -> f32 {
-        let c = self.dir * cents + self.drift.next() * (Doubler::DRIFT_CENTS + Doubler::DRIFT_REL * cents);
-        let a = c * (LN_2 / 1200.0);
-        let rate = a + 0.5 * a * a; // pitch ratio - 1
-        let center = base * self.mul;
-        // the audible part of each tap's sweep covers `span` samples around the centre
-        let span = (2.0 * (center - k.margin)).clamp(k.span_min, k.span_max);
-        // crossfade share of the cycle: always about `xfade` samples long, whatever the detune
-        let xf = (0.5 * k.xfade * rate.abs() / span).clamp(0.01, 0.25);
-        let cycle = span / (0.5 + xf);
-        self.phase += rate / cycle;
-        self.phase -= self.phase.floor();
-        let inv_xf = 1.0 / xf;
-        let mut y = 0.0;
-        for ph in [self.phase, (self.phase + 0.5).fract()] {
-            // trapezoid window around the middle of the cycle; the two taps always sum to 1 and
-            // a tap only jumps back (phase wrap) while it is silent
-            let g = smoothstep((0.25 + 0.5 * xf - (ph - 0.5).abs()) * inv_xf);
-            if g > 0.0 {
-                y += g * read_cub(line, center + cycle * (0.5 - ph), valid);
+    /// A block, added to `y`. The line holds the block already.
+    fn process(&mut self, line: &DelayLine, valid: usize, base: &[f32], cents: &[f32], k: &ShiftConst, y: &mut [f32]) {
+        // each step is a loop of its own, so that all but the two serial ones (drift, phase) run
+        // four samples at a time
+        let n = y.len().min(BLOCK);
+        let (mut drift, mut phase) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (mut center, mut cycle, mut xf) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        drift[..n].iter_mut().for_each(|d| *d = self.drift.next());
+        for i in 0..n {
+            let c = self.dir * cents[i] + drift[i] * (Doubler::DRIFT_CENTS + Doubler::DRIFT_REL * cents[i]);
+            let a = c * (LN_2 / 1200.0);
+            let rate = a + 0.5 * a * a; // pitch ratio - 1
+            center[i] = base[i] * self.mul;
+            // the audible part of each tap's sweep covers `span` samples around the centre
+            let span = (2.0 * (center[i] - k.margin)).clamp(k.span_min, k.span_max);
+            // crossfade share of the cycle: always about `xfade` samples long, whatever the detune
+            xf[i] = (0.5 * k.xfade * rate.abs() / span).clamp(0.01, 0.25);
+            cycle[i] = span / (0.5 + xf[i]);
+            phase[i] = rate / cycle[i];
+        }
+        for p in &mut phase[..n] {
+            self.phase += *p;
+            self.phase -= floor(self.phase);
+            *p = self.phase;
+        }
+        // delay and gain of the two taps
+        let (mut d, mut g) = ([[0.0; BLOCK]; 2], [[0.0; BLOCK]; 2]);
+        for (t, (d, g)) in d.iter_mut().zip(&mut g).enumerate() {
+            for i in 0..n {
+                let ph = phase[i] + 0.5 * t as f32;
+                let ph = if ph >= 1.0 { ph - 1.0 } else { ph };
+                // trapezoid window around the middle of the cycle; the two taps always sum to 1
+                // and a tap only jumps back (phase wrap) while it is silent
+                g[i] = smoothstep((0.25 + 0.5 * xf[i] - (ph - 0.5).abs()) * (1.0 / xf[i]));
+                d[i] = center[i] + cycle[i] * (0.5 - ph);
             }
         }
-        y
+        for (d, g) in d.iter().zip(&g) {
+            if g[..n].iter().any(|&g| g > 0.0) {
+                let mut tap = [0.0; BLOCK];
+                line.cubic_block(&d[..n], n as isize - 1, valid, &mut tap[..n]);
+                for ((y, tap), g) in y.iter_mut().zip(&tap).zip(g) {
+                    *y += g * tap;
+                }
+            }
+        }
     }
 }
 
@@ -385,25 +410,42 @@ impl Doubler {
         self.amount.target() > 0.0 || self.amount.value > 0.0
     }
 
-    /// Returns (left, right) including the dry signal in the centre.
-    #[inline]
+    /// One sample; returns (left, right) including the dry signal in the centre.
     pub fn process(&mut self, x: f32) -> (f32, f32) {
-        self.line.write(x);
-        self.valid = self.valid.saturating_add(1);
-        let amount = self.amount.next();
-        let base = self.base.next();
-        let cents = self.cents.next();
-        let w = self.width.next();
-        let k = self.k;
-        let v1 = self.voices[0].process(&self.line, self.valid, base, cents, &k);
-        let v2 = self.voices[1].process(&self.line, self.valid, base, cents, &k);
-        // keep the doubles a bit darker than the lead
-        self.lp1 = v1 + (self.lp1 - v1) * self.lp_c;
-        self.lp2 = v2 + (self.lp2 - v2) * self.lp_c;
-        let g = amount * 0.75;
-        let l = self.lp1 * (1.0 + w) * 0.5 + self.lp2 * (1.0 - w) * 0.5;
-        let r = self.lp2 * (1.0 + w) * 0.5 + self.lp1 * (1.0 - w) * 0.5;
-        (x + l * g, x + r * g)
+        let (mut l, mut r) = ([0.0], [0.0]);
+        self.process_block(&[x], &mut l, &mut r);
+        (l[0], r[0])
+    }
+
+    /// A block of the vocal; the stereo result (dry included) goes to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], l: &mut [f32], r: &mut [f32]) {
+        let n = x.len();
+        self.line.write_block(x);
+        self.valid = self.valid.saturating_add(n);
+        let (mut base, mut cents, mut amount, mut width) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        self.base.fill(&mut base[..n]);
+        self.cents.fill(&mut cents[..n]);
+        self.amount.fill(&mut amount[..n]);
+        self.width.fill(&mut width[..n]);
+        l.fill(0.0);
+        r.fill(0.0);
+        for (voice, y) in self.voices.iter_mut().zip([&mut *l, &mut *r]) {
+            voice.process(&self.line, self.valid, &base[..n], &cents[..n], &self.k, y);
+        }
+        for i in 0..n {
+            // keep the doubles a bit darker than the lead
+            let (v1, v2) = (l[i], r[i]);
+            self.lp1 = v1 + (self.lp1 - v1) * self.lp_c;
+            self.lp2 = v2 + (self.lp2 - v2) * self.lp_c;
+            let (g, w) = (amount[i] * 0.75, width[i]);
+            l[i] = x[i] + (self.lp1 * (1.0 + w) * 0.5 + self.lp2 * (1.0 - w) * 0.5) * g;
+            r[i] = x[i] + (self.lp2 * (1.0 + w) * 0.5 + self.lp1 * (1.0 - w) * 0.5) * g;
+        }
+    }
+
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.amount.target() <= 0.0
     }
 }
 
@@ -692,7 +734,15 @@ impl Stacker {
         }
         self.filt.tick();
         let g = self.duck;
-        (self.filt.process(0, l) * g, self.filt.process(1, r) * g)
+        let [l, r] = self.filt.process([l, r]);
+        (l * g, r * g)
+    }
+
+    /// A block; the layers (no dry) go to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], voice: &[Voice], l: &mut [f32], r: &mut [f32]) {
+        for (((&x, v), l), r) in x.iter().zip(voice).zip(l).zip(r) {
+            (*l, *r) = self.process(x, v.period, v.voiced);
+        }
     }
 }
 
@@ -750,6 +800,11 @@ impl Ducker {
         self.presence
     }
 
+    /// A block of the dry signal; the presence per sample goes to `out`.
+    pub fn process_block(&mut self, x: &[f32], out: &mut [f32]) {
+        x.iter().zip(out).for_each(|(&x, p)| *p = self.process(x));
+    }
+
     fn update(&mut self) {
         // RMS over ~10 ms
         let db = 10.0 * self.ms.max(1e-12).log10();
@@ -792,6 +847,41 @@ impl Ducker {
 pub fn duck_gain(presence: f32, amount: f32) -> f32 {
     // up to -18 dB of ducking at 100 %
     db_to_gain(-18.0 * amount.clamp(0.0, 1.0) * presence)
+}
+
+/// Ducking of one effect: the gain follows the presence, un-ducked during a throw.
+struct Duck {
+    amount: f32,
+    s: Smooth,
+    /// presence the gain was computed for (-1 = recompute), and the gain
+    at: f32,
+    gain: f32,
+}
+
+impl Duck {
+    fn new(ms: f32, sr: f32) -> Self {
+        let mut s = Smooth::new(1.0);
+        s.set_time(ms, sr);
+        Self { amount: 0.0, s, at: -1.0, gain: 1.0 }
+    }
+
+    fn set(&mut self, amount: f32) {
+        if amount != self.amount {
+            self.amount = amount;
+            self.at = -1.0;
+        }
+    }
+
+    /// `th`: how much of a throw is on.
+    #[inline]
+    fn next(&mut self, presence: f32, th: f32) -> f32 {
+        if presence != self.at {
+            self.at = presence;
+            self.gain = duck_gain(presence, self.amount);
+        }
+        self.s.set_target(self.gain + (1.0 - self.gain) * th);
+        self.s.next()
+    }
 }
 
 /// Auto-throw state of one effect, driven by the ducker's presence: when the voice stops after
@@ -897,11 +987,7 @@ pub struct StereoDelay {
     pingpong: bool,
     filt: Filters2,
     mix: Smooth,
-    duck: f32,
-    duck_s: Smooth,
-    /// presence the current duck gain was computed for (-1 = recompute)
-    duck_in: f32,
-    duck_gain: f32,
+    duck: Duck,
     mode: DelayMode,
     /// 0 = normal .. 1 = reverse (crossfade when switching)
     rev_mix: Smooth,
@@ -926,8 +1012,6 @@ impl StereoDelay {
         feedback.set_time(30.0, sr);
         let mut mix = Smooth::new(0.0);
         mix.set_time(30.0, sr);
-        let mut duck_s = Smooth::new(1.0);
-        duck_s.set_time(15.0, sr);
         let mut rev_mix = Smooth::new(0.0);
         rev_mix.set_time(12.0, sr);
         let l = DelayLine::new(max);
@@ -944,10 +1028,7 @@ impl StereoDelay {
             pingpong: true,
             filt: Filters2::new(sr, 250.0, Some(6000.0)),
             mix,
-            duck: 0.0,
-            duck_s,
-            duck_in: -1.0,
-            duck_gain: 1.0,
+            duck: Duck::new(15.0, sr),
             mode: DelayMode::Normal,
             rev_mix,
             rev_pos: 0.0,
@@ -977,10 +1058,7 @@ impl StereoDelay {
         self.feedback.set_target(feedback.clamp(0.0, 0.95));
         self.mix.set_target(mix.clamp(0.0, 1.0));
         self.pingpong = pingpong;
-        if duck != self.duck {
-            self.duck = duck;
-            self.duck_in = -1.0;
-        }
+        self.duck.set(duck);
         self.filt.set(hpf, lpf);
         if self.was_reset && self.valid == 0 {
             // just switched on, nothing in the lines: no need to glide
@@ -1028,11 +1106,15 @@ impl StereoDelay {
         self.mix.target() > 0.0 || self.mix.value > 0.0
     }
 
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.mix.target() <= 0.0
+    }
+
     /// `presence` comes from the shared [`Ducker`]. Returns the wet signal only.
     #[inline]
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
         let t = self.time.next();
-        let mix = self.mix.next();
         let rev = self.rev_mix.next();
         let (mut rl, mut rr) = (0.0, 0.0);
         if rev < 1.0 {
@@ -1047,26 +1129,47 @@ impl StereoDelay {
             rr += b * rev;
         }
         self.filt.tick();
-        let fl = self.filt.process(0, rl);
-        let fr = self.filt.process(1, rr);
+        let [fl, fr] = self.filt.process([rl, rr]);
+        let (g, l, r) = self.feed(x, [fl, fr], presence);
+        self.l.write(l);
+        self.r.write(r);
+        self.valid = self.valid.saturating_add(1);
+        (fl * g, fr * g)
+    }
+
+    /// A block; the wet signal goes to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], presence: &[f32], l: &mut [f32], r: &mut [f32]) {
+        // a steady delay time without reverse echoes: straight copies (they are at least 5 ms old)
+        let t = self.time.value;
+        if !(self.time.is_still() && self.rev_mix.value == 0.0 && self.rev_mix.is_still() && t > x.len() as f32) {
+            for (((&x, &p), l), r) in x.iter().zip(presence).zip(l).zip(r) {
+                (*l, *r) = self.process(x, p);
+            }
+            return;
+        }
+        self.l.linear_block(t, 0, self.valid, l);
+        self.r.linear_block(if self.pingpong { t } else { t * 1.011 }, 0, self.valid, r);
+        self.filt.process_block(l, r);
+        let (mut to_l, mut to_r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for k in 0..x.len() {
+            let (g, in_l, in_r) = self.feed(x[k], [l[k], r[k]], presence[k]);
+            (to_l[k], to_r[k]) = (in_l, in_r);
+            l[k] *= g;
+            r[k] *= g;
+        }
+        self.l.write_block(&to_l[..x.len()]);
+        self.r.write_block(&to_r[..x.len()]);
+        self.valid = self.valid.saturating_add(x.len());
+    }
+
+    /// What follows the echoes `f` read for one sample: their gain, and what goes into the lines.
+    #[inline]
+    fn feed(&mut self, x: f32, [fl, fr]: [f32; 2], presence: f32) -> (f32, f32, f32) {
         let th = self.throw.next(presence);
         let fb = self.feedback.next();
         let fb = fb + (fb.max(Self::THROW_FEEDBACK) - fb) * th;
-        if self.pingpong {
-            self.l.write(soft_limit(x + fr * fb));
-            self.r.write(soft_limit(fl * fb));
-        } else {
-            self.l.write(soft_limit(x + fl * fb));
-            self.r.write(soft_limit(x + fr * fb));
-        }
-        self.valid = self.valid.saturating_add(1);
-        if presence != self.duck_in {
-            self.duck_in = presence;
-            self.duck_gain = duck_gain(presence, self.duck);
-        }
-        self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * th);
-        let g = mix * self.duck_s.next();
-        (fl * g, fr * g)
+        let (l, r) = if self.pingpong { (x + fr * fb, fl * fb) } else { (x + fl * fb, x + fr * fb) };
+        (self.mix.next() * self.duck.next(presence, th), soft_limit(l), soft_limit(r))
     }
 
     /// Reverse playback: each segment plays the input of the previous one backwards (read delay
@@ -1150,6 +1253,11 @@ impl ThrowSend {
         self.on || self.left > 0
     }
 
+    /// The tail ends within the next `n` samples.
+    pub fn fades_out(&self, n: usize) -> bool {
+        self.is_active() && !self.on && (self.left as usize) < n
+    }
+
     /// Returns the echoes only.
     #[inline]
     pub fn process(&mut self, x: f32) -> (f32, f32) {
@@ -1169,33 +1277,65 @@ impl ThrowSend {
 // ---------------------------------------------------------------------------------------------
 
 const N: usize = 8;
+/// Control-rate period: decay / damping smoothing, loop gains (ramped in between). The reverb
+/// works through one period at a time.
+const CTL: usize = 32;
+/// Its eight channels for one period.
+type Channels = [[f32; CTL]; N];
 const DIFF_MS: [f32; 4] = [7.0, 13.0, 23.0, 41.0];
 
-#[inline]
-fn hadamard8(v: &mut [f32; N]) {
-    // in-place fast Walsh-Hadamard transform, normalised
-    let mut h = 1;
-    while h < N {
-        let mut i = 0;
-        while i < N {
-            for j in i..i + h {
-                let a = v[j];
-                let b = v[j + h];
-                v[j] = a + b;
-                v[j + h] = a - b;
-            }
-            i += h * 2;
-        }
-        h *= 2;
-    }
+/// Fast Walsh-Hadamard transform, normalised.
+#[inline(always)]
+fn hadamard8(v: [f32; N]) -> [f32; N] {
+    let a = [v[0] + v[1], v[0] - v[1], v[2] + v[3], v[2] - v[3], v[4] + v[5], v[4] - v[5], v[6] + v[7], v[6] - v[7]];
+    let b = [a[0] + a[2], a[1] + a[3], a[0] - a[2], a[1] - a[3], a[4] + a[6], a[5] + a[7], a[4] - a[6], a[5] - a[7]];
+    let c = [b[0] + b[4], b[1] + b[5], b[2] + b[6], b[3] + b[7], b[0] - b[4], b[1] - b[5], b[2] - b[6], b[3] - b[7]];
     let s = 1.0 / (N as f32).sqrt();
-    v.iter_mut().for_each(|x| *x *= s);
+    c.map(|x| x * s)
 }
 
-#[inline]
-fn householder8(v: &mut [f32; N]) {
-    let sum: f32 = v.iter().sum::<f32>() * (2.0 / N as f32);
-    v.iter_mut().for_each(|x| *x -= sum);
+#[inline(always)]
+fn householder8(v: [f32; N]) -> [f32; N] {
+    let sum = v.iter().sum::<f32>() * (2.0 / N as f32);
+    v.map(|x| x - sum)
+}
+
+/// One sample of all channels.
+#[inline(always)]
+fn frame(v: &Channels, k: usize) -> [f32; N] {
+    std::array::from_fn(|i| v[i][k])
+}
+
+#[inline(always)]
+fn set_frame(v: &mut Channels, k: usize, x: [f32; N]) {
+    v.iter_mut().zip(x).for_each(|(v, x)| v[k] = x);
+}
+
+/// Eight [`Lfo`]s side by side.
+struct Lfos {
+    c: [f32; N],
+    s: [f32; N],
+    rc: [f32; N],
+    rs: [f32; N],
+}
+
+impl Lfos {
+    fn new(l: [Lfo; N]) -> Self {
+        Self { c: l.map(|l| l.c), s: l.map(|l| l.s), rc: l.map(|l| l.rc), rs: l.map(|l| l.rs) }
+    }
+
+    /// `Lfo::next` of each.
+    #[inline(always)]
+    fn next(&mut self) -> [f32; N] {
+        for i in 0..N {
+            let c = self.c[i] * self.rc[i] - self.s[i] * self.rs[i];
+            let s = self.c[i] * self.rs[i] + self.s[i] * self.rc[i];
+            let k = 1.5 - 0.5 * (c * c + s * s);
+            self.c[i] = c * k;
+            self.s[i] = s * k;
+        }
+        self.s
+    }
 }
 
 /// Moves `cur` toward `tgt` (one-pole, at most `rate * base` per call, finishing linearly);
@@ -1236,16 +1376,27 @@ struct Diffuser {
 }
 
 impl Diffuser {
-    /// shuffle + polarity flips, then mix
-    #[inline]
-    fn mix(&self, v: &mut [f32; N]) {
-        v.rotate_left(3);
-        for (x, &f) in v.iter_mut().zip(self.flip.iter()) {
-            if f {
-                *x = -*x;
+    /// A block through the delays, then shuffle + polarity flips, then mix. `gliding`: fractional
+    /// taps while the size changes (one sample at a time).
+    fn process(&mut self, v: &mut Channels, w: &mut Channels, n: usize, gliding: bool, valid: usize) {
+        for (line, v) in self.lines.iter_mut().zip(v.iter()) {
+            line.write_block(&v[..n]);
+        }
+        for (i, w) in w.iter_mut().enumerate() {
+            let from = (i + 3) % N;
+            let (line, w) = (&self.lines[from], &mut w[..n]);
+            if gliding {
+                w.fill(read_lin(line, self.cur[from], valid));
+            } else {
+                line.read_block(self.int[from], valid, w);
+            }
+            if self.flip[i] {
+                w.iter_mut().for_each(|x| *x = -*x);
             }
         }
-        hadamard8(v);
+        for k in 0..n.min(CTL) {
+            set_frame(v, k, hadamard8(frame(w, k)));
+        }
     }
 }
 
@@ -1280,7 +1431,7 @@ pub struct Reverb {
     er_gain: f32,
     /// gains, damping or the loop level are being ramped
     ramp: bool,
-    lfo: [Lfo; N],
+    lfo: Lfos,
     hp: Filters2,
     size: f32,
     decay: f32,
@@ -1288,16 +1439,16 @@ pub struct Reverb {
     damp_hz: f32,
     damp_cur: f32,
     ctl_k: f32,
-    ctl: u32,
+    ctl: usize,
     mix: Smooth,
     width: Smooth,
-    duck: f32,
-    duck_s: Smooth,
-    /// presence the current duck gain was computed for (-1 = recompute)
-    duck_in: f32,
-    duck_gain: f32,
+    duck: Duck,
     throw: Throw,
     th: f32,
+    /// work space: diffusion channels, loop outputs, loop delays
+    v: Channels,
+    fb: Channels,
+    d: Channels,
 }
 
 impl Reverb {
@@ -1305,8 +1456,6 @@ impl Reverb {
     /// feedback delays at scale 1, exponentially spaced
     const FB_MS_MIN: f32 = 32.0;
     const FB_MS_MAX: f32 = 82.0;
-    /// control-rate period: decay / damping smoothing, loop gains (ramped in between)
-    const CTL: u32 = 32;
     /// early reflections (the diffused burst) and level into the loop: the reflections lead
     /// smoothly into the tail, and the steady level for a vocal stays within ~0.5 dB of the
     /// previous (gap-onset) design at default settings
@@ -1356,8 +1505,6 @@ impl Reverb {
         width.set_time(30.0, sr);
         let mut pre_samples = Smooth::new(0.02 * sr);
         pre_samples.set_time(50.0, sr);
-        let mut duck_s = Smooth::new(1.0);
-        duck_s.set_time(20.0, sr);
         let mut lrng = Rng::new(0x5eed_1234);
         let lfo = std::array::from_fn(|i| Lfo::new(0.35 + 0.05 * i as f32, (lrng.next_f32() + i as f32 * 0.1).fract(), sr));
         let mut r = Self {
@@ -1389,23 +1536,23 @@ impl Reverb {
             late_gain: Self::LATE_GAIN,
             er_gain: Self::ER_GAIN,
             ramp: false,
-            lfo,
+            lfo: Lfos::new(lfo),
             hp: Filters2::new(sr, 250.0, None),
             size: -1.0,
             decay: -1.0,
             decay_cur: 1.8,
             damp_hz: 7000f32.log2(),
             damp_cur: 7000f32.log2(),
-            ctl_k: tc_coeff(60.0, sr / Self::CTL as f32),
+            ctl_k: tc_coeff(60.0, sr / CTL as f32),
             ctl: 0,
             mix,
             width,
-            duck: 0.0,
-            duck_s,
-            duck_in: -1.0,
-            duck_gain: 1.0,
+            duck: Duck::new(20.0, sr),
             throw: Throw::new(sr),
             th: 0.0,
+            v: [[0.0; CTL]; N],
+            fb: [[0.0; CTL]; N],
+            d: [[0.0; CTL]; N],
         };
         r.set_params(0.5, 1.8, 20.0, 7000.0, 250.0, 0.0, 1.0, 0.0);
         r.snap();
@@ -1477,7 +1624,7 @@ impl Reverb {
         if changed {
             self.compute_targets();
         }
-        let inv = 1.0 / Self::CTL as f32;
+        let inv = 1.0 / CTL as f32;
         // ramp toward the targets; a leftover rounding residue is simply snapped
         let step = |cur: &mut f32, tgt: f32| -> f32 {
             if (tgt - *cur).abs() < 1e-7 {
@@ -1561,10 +1708,7 @@ impl Reverb {
         self.hp.set(hpf_hz, 20000.0);
         self.mix.set_target(mix.clamp(0.0, 1.0));
         self.width.set_target(width.clamp(0.0, 1.0));
-        if duck != self.duck {
-            self.duck = duck;
-            self.duck_in = -1.0;
-        }
+        self.duck.set(duck);
         if self.valid == 0 {
             // nothing in the lines yet (start-up, idle): no need to glide
             if changed {
@@ -1589,94 +1733,126 @@ impl Reverb {
         self.mix.target() > 0.0 || self.mix.value > 0.0
     }
 
-    /// Returns the wet signal only.
-    #[inline]
+    /// Switched off, but still fading out.
+    pub fn fades_out(&self) -> bool {
+        self.is_active() && self.mix.target() <= 0.0
+    }
+
+    /// One sample; returns the wet signal only.
     pub fn process(&mut self, x: f32, presence: f32) -> (f32, f32) {
-        self.th = self.throw.next(presence);
-        if self.ctl == 0 {
-            self.control();
+        let (mut l, mut r) = ([0.0], [0.0]);
+        self.process_block(&[x], &[presence], &mut l, &mut r);
+        (l[0], r[0])
+    }
+
+    /// A block; the wet signal is added to `l`, `r`.
+    pub fn process_block(&mut self, x: &[f32], presence: &[f32], l: &mut [f32], r: &mut [f32]) {
+        let mut at = 0;
+        while at < x.len() {
+            let mut th = [0.0; CTL];
+            th[0] = self.throw.next(presence[at]);
+            self.th = th[0];
+            if self.ctl == 0 {
+                self.control();
+            }
+            // up to the next control step; one by one while the size glides
+            let n = if self.gliding { 1 } else { (CTL - self.ctl).min(x.len() - at) };
+            self.ctl = (self.ctl + n) % CTL;
+            let k = at..at + n;
+            for (th, &p) in th[1..n].iter_mut().zip(&presence[at + 1..]) {
+                *th = self.throw.next(p);
+            }
+            self.th = th[n - 1];
+            self.period(&x[k.clone()], &presence[k.clone()], &th[..n], &mut l[k.clone()], &mut r[k]);
+            at += n;
         }
-        self.ctl = (self.ctl + 1) % Self::CTL;
+    }
+
+    /// At most one control period (one sample while the size glides).
+    fn period(&mut self, x: &[f32], presence: &[f32], th: &[f32], l: &mut [f32], r: &mut [f32]) {
+        let n = x.len().min(CTL);
         if self.gliding {
             self.glide();
         }
-        // lines written before they are read see one more valid sample
+        // lines written before they are read see this block's samples too
         let valid = self.valid;
-        let fresh = valid + 1;
+        let fresh = valid + n;
 
-        self.pre.write(x);
-        let p = read_lin(&self.pre, self.pre_samples.next(), fresh);
-
-        let mut v = [0.0f32; N];
-        for (i, s) in v.iter_mut().enumerate() {
-            *s = if i % 2 == 0 { p } else { -p };
-        }
-        // diffusion stages (fractional taps only while the size glides)
-        if self.gliding {
-            for d in self.diff.iter_mut() {
-                for i in 0..N {
-                    d.lines[i].write(v[i]);
-                    v[i] = read_lin(&d.lines[i], d.cur[i], fresh);
-                }
-                d.mix(&mut v);
-            }
+        self.pre.write_block(x);
+        let mut p = [0.0; CTL];
+        let p = &mut p[..n];
+        if self.pre_samples.is_still() {
+            self.pre.linear_block(self.pre_samples.value, n as isize - 1, fresh, p);
         } else {
-            for d in self.diff.iter_mut() {
-                for i in 0..N {
-                    d.lines[i].write(v[i]);
-                    v[i] = tap(&d.lines[i], d.int[i], fresh);
-                }
-                d.mix(&mut v);
+            for (k, p) in p.iter_mut().enumerate() {
+                let (d, back) = (self.pre_samples.next().max(0.0), n - 1 - k);
+                let i = d as usize;
+                let a = tap(&self.pre, i + back, fresh);
+                *p = a + (tap(&self.pre, i + 1 + back, fresh) - a) * (d - i as f32);
             }
         }
-        // early reflections: the diffused burst itself, so the reverb answers right away instead
-        // of only after the shortest loop delay. One output of the last Hadamard mix per side
-        // carries all eight delayed channels (a sum of the even/odd outputs would only see two)
-        let (er_l, er_r) = (v[0], v[1]);
+
+        let (v, fb) = (&mut self.v, &mut self.fb);
+        for (i, v) in v.iter_mut().enumerate() {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            v.iter_mut().zip(p.iter()).for_each(|(v, p)| *v = p * sign);
+        }
+        for d in self.diff.iter_mut() {
+            d.process(v, fb, n, self.gliding, fresh);
+        }
 
         // feedback loop
-        let mut fb = [0.0f32; N];
         let depth = 0.0006 * self.sr; // +-0.6 ms
-        for i in 0..N {
-            let m = self.lfo[i].next() * depth;
-            fb[i] = read_cub(&self.fb_lines[i], self.fb_len[i] + m, valid);
-        }
-        let out = fb;
-        householder8(&mut fb);
-        if self.ramp {
-            self.late += self.late_d;
+        for k in 0..n {
+            let m = self.lfo.next();
             for i in 0..N {
-                self.gain[i] += self.gain_d[i];
-                self.damp[i] += self.damp_d[i];
+                self.d[i][k] = self.fb_len[i] + m[i] * depth;
             }
         }
-        let late = self.late;
-        for i in 0..N {
-            let y = fb[i] * self.gain[i];
-            self.damp_state[i] = y + (self.damp_state[i] - y) * self.damp[i];
-            self.fb_lines[i].write(sanitize(v[i] * late + self.damp_state[i]));
+        for ((line, d), fb) in self.fb_lines.iter().zip(&self.d).zip(fb.iter_mut()) {
+            line.cubic_block(&d[..n], 0, valid, &mut fb[..n]);
         }
-        self.valid = self.valid.saturating_add(1);
+        let (mut wl, mut wr) = ([0.0; CTL], [0.0; CTL]);
+        for k in 0..n {
+            let out = frame(fb, k);
+            // early reflections: the diffused burst itself, so the reverb answers right away
+            // instead of only after the shortest loop delay. One output of the last Hadamard mix
+            // per side carries all eight delayed channels (a sum of the even/odd outputs would
+            // only see two)
+            wl[k] = 0.5 * (0.0 + out[0] + out[2] + out[4] + out[6]) + self.er_gain * v[0][k];
+            wr[k] = 0.5 * (0.0 + out[1] + out[3] + out[5] + out[7]) + self.er_gain * v[1][k];
+            set_frame(fb, k, householder8(out));
+        }
+        for k in 0..n {
+            if self.ramp {
+                self.late += self.late_d;
+                for i in 0..N {
+                    self.gain[i] += self.gain_d[i];
+                    self.damp[i] += self.damp_d[i];
+                }
+            }
+            for i in 0..N {
+                let y = fb[i][k] * self.gain[i];
+                self.damp_state[i] = y + (self.damp_state[i] - y) * self.damp[i];
+                fb[i][k] = v[i][k] * self.late + self.damp_state[i];
+            }
+        }
+        for (line, fb) in self.fb_lines.iter_mut().zip(fb.iter_mut()) {
+            fb[..n].iter_mut().for_each(|x| *x = sanitize(*x));
+            line.write_block(&fb[..n]);
+        }
+        self.valid = self.valid.saturating_add(n);
 
-        let (mut l, mut r) = (0.0, 0.0);
-        for i in (0..N).step_by(2) {
-            l += out[i];
-            r += out[i + 1];
+        self.hp.process_block(&mut wl[..n], &mut wr[..n]);
+        let mut width = [0.0; CTL];
+        self.width.fill(&mut width[..n]);
+        for k in 0..n {
+            let g = self.mix.next() * self.duck.next(presence[k], th[k]);
+            let m = 0.5 * (wl[k] + wr[k]);
+            let s = 0.5 * (wl[k] - wr[k]) * width[k];
+            l[k] += (m + s) * g;
+            r[k] += (m - s) * g;
         }
-        l = 0.5 * l + self.er_gain * er_l;
-        r = 0.5 * r + self.er_gain * er_r;
-        self.hp.tick();
-        l = self.hp.process(0, l);
-        r = self.hp.process(1, r);
-        let m = 0.5 * (l + r);
-        let s = 0.5 * (l - r) * self.width.next();
-        if presence != self.duck_in {
-            self.duck_in = presence;
-            self.duck_gain = duck_gain(presence, self.duck);
-        }
-        self.duck_s.set_target(self.duck_gain + (1.0 - self.duck_gain) * self.th);
-        let g = self.mix.next() * self.duck_s.next();
-        ((m + s) * g, (m - s) * g)
     }
 }
 
@@ -1718,13 +1894,12 @@ mod tests {
 
     #[test]
     fn hadamard_is_orthonormal() {
-        let mut v = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        hadamard8(&mut v);
+        let v = hadamard8([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let e: f32 = v.iter().map(|x| x * x).sum();
         assert!((e - 1.0).abs() < 1e-5);
-        let mut h = [1.0, 2.0, -1.0, 0.5, 0.0, 3.0, -2.0, 1.0];
+        let h = [1.0, 2.0, -1.0, 0.5, 0.0, 3.0, -2.0, 1.0];
         let e0: f32 = h.iter().map(|x| x * x).sum();
-        householder8(&mut h);
+        let h = householder8(h);
         let e1: f32 = h.iter().map(|x| x * x).sum();
         assert!((e0 - e1).abs() < 1e-4);
     }

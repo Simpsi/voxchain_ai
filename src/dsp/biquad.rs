@@ -189,6 +189,67 @@ impl Biquad {
     }
 }
 
+/// Two independent biquads side by side (left/right, or two bands), in one SIMD register. Gives
+/// exactly what two [`Biquad`]s give.
+#[derive(Clone, Copy, Debug)]
+pub struct Biquad2 {
+    b0: [f64; 2],
+    b1: [f64; 2],
+    b2: [f64; 2],
+    a1: [f64; 2],
+    a2: [f64; 2],
+    z1: [f64; 2],
+    z2: [f64; 2],
+}
+
+impl Default for Biquad2 {
+    fn default() -> Self {
+        Self::new([Coeffs::identity(); 2])
+    }
+}
+
+impl Biquad2 {
+    pub fn new(c: [Coeffs; 2]) -> Self {
+        let z = [0.0; 2];
+        let mut b = Self { b0: z, b1: z, b2: z, a1: z, a2: z, z1: z, z2: z };
+        b.set(c);
+        b
+    }
+
+    pub fn set(&mut self, c: [Coeffs; 2]) {
+        self.b0 = c.map(|c| c.b0);
+        self.b1 = c.map(|c| c.b1);
+        self.b2 = c.map(|c| c.b2);
+        self.a1 = c.map(|c| c.a1);
+        self.a2 = c.map(|c| c.a2);
+    }
+
+    pub fn reset(&mut self) {
+        self.z1 = [0.0; 2];
+        self.z2 = [0.0; 2];
+    }
+
+    #[inline(always)]
+    pub fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+        self.process_first::<2>(x)
+    }
+
+    /// Runs only the first `M` of the two (the other one rests, its output is 0).
+    #[inline(always)]
+    pub fn process_first<const M: usize>(&mut self, x: [f32; 2]) -> [f32; 2] {
+        // flush denormals in the state
+        let flush = |z: f64| if z.abs() < 1e-25 { 0.0 } else { z };
+        let mut y = [0.0f64; 2];
+        for i in 0..M {
+            let v = x[i] as f64;
+            y[i] = self.b0[i] * v + self.z1[i];
+            self.z1[i] = flush(self.b1[i] * v - self.a1[i] * y[i] + self.z2[i]);
+            self.z2[i] = flush(self.b2[i] * v - self.a2[i] * y[i]);
+        }
+        [y[0] as f32, y[1] as f32]
+    }
+}
+
 /// Butterworth Qs for a 4th order (24 dB/oct) response built from two biquads.
 pub const BUTTER4_Q: [f32; 2] = [0.541_196_1, 1.306_563];
 
