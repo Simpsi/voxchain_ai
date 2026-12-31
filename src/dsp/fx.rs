@@ -642,7 +642,7 @@ mod tests {
         let q = FxParams { beats: 1.0, amount: 1.0, color: 0.0, ..p(FxType::Stutter) };
         for reset in [false, true] {
             let mut fx = FxUnit::new(SR);
-            let mut run = |fx: &mut FxUnit, from: f64, level: f32| {
+            let run = |fx: &mut FxUnit, from: f64, level: f32| {
                 let mut peak = 0.0f32;
                 for i in 0..96_000 {
                     if i % 64 == 0 {
