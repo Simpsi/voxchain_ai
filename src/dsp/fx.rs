@@ -6,7 +6,7 @@
 //! effect or the unit fades over 8 ms.
 
 use super::biquad::{Biquad, Coeffs};
-use super::util::{db_to_gain, tc_coeff, DelayLine, Smooth};
+use super::util::{db_to_gain, select, tc_coeff, DelayLine, Smooth};
 use super::BLOCK;
 use crate::model::FxType;
 use std::f32::consts::{PI, TAU};
@@ -543,7 +543,7 @@ impl FxUnit {
         }
         for (i, band) in self.bands.iter_mut().enumerate() {
             let p = 0.5 * (b[i][0] * b[i][0] + b[i][1] * b[i][1]);
-            band.pow += (if p > band.pow { self.pow_up } else { self.pow_down }) * (p - band.pow);
+            band.pow += select(p > band.pow, self.pow_up, self.pow_down) * (p - band.pow);
         }
         if self.ctl == 0 {
             let total = 10.0 * (self.bands.iter().map(|b| b.pow).sum::<f32>() + 1e-12).log10();

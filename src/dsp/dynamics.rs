@@ -5,7 +5,7 @@
 //! per sample; settings given before the first sample (or after `reset()`) apply at once.
 
 use super::biquad::{Biquad, Biquad2, Coeffs};
-use super::util::{db_to_gain, gain_to_db, peak, tc_coeff};
+use super::util::{db_to_gain, gain_to_db, peak, select, tc_coeff};
 
 /// Moves `v` towards `t` (one-pole coefficient `c`), snapping when closer than `eps`.
 #[inline]
@@ -111,7 +111,7 @@ impl Gate {
             }
         }
         let target = if self.open { 1.0 } else { self.floor };
-        let c = if target > self.gain { self.att } else { self.rel };
+        let c = select(target > self.gain, self.att, self.rel);
         self.gain = target + (self.gain - target) * c;
         let y = x * self.gain;
         if self.breath.active() {
@@ -383,11 +383,11 @@ impl DeEsser {
         let y = self.split[0].process([x, x]);
         let [low, high] = self.split[1].process(y);
         let a = high.abs();
-        let c = if a > self.env { self.env_att } else { self.env_rel };
+        let c = select(a > self.env, self.env_att, self.env_rel);
         self.env = a + (self.env - a) * c;
         let over = if self.relative {
             let ax = x.abs();
-            let c = if ax > self.env_full { self.env_att } else { self.env_rel };
+            let c = select(ax > self.env_full, self.env_att, self.env_rel);
             self.env_full = ax + (self.env_full - ax) * c;
             let full_db = gain_to_db(self.env_full);
             gain_to_db(self.env) - full_db - (self.thresh_db + Self::REL_OFFSET_DB) - (-60.0 - full_db).max(0.0)
@@ -399,7 +399,7 @@ impl DeEsser {
         } else {
             0.0
         };
-        let c = if target < self.gr_db { self.gr_att } else { self.gr_rel };
+        let c = select(target < self.gr_db, self.gr_att, self.gr_rel);
         self.gr_db = target + (self.gr_db - target) * c;
         let g = db_to_gain(self.gr_db);
         low + g * high
@@ -563,11 +563,7 @@ impl Compressor {
             }
         }
 
-        if gr < self.y {
-            self.y = gr + (self.y - gr) * self.att;
-        } else {
-            self.y = gr + (self.y - gr) * self.rel;
-        }
+        self.y = gr + (self.y - gr) * select(gr < self.y, self.att, self.rel);
         let wet = x * db_to_gain(self.y + self.makeup_db);
         x + (wet - x) * self.mix
     }

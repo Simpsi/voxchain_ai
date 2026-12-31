@@ -100,6 +100,14 @@ impl Smooth {
     }
 }
 
+/// `a` or `b` without a branch, for choices that follow the waveform (attack or release): the CPU
+/// would guess every other one wrong.
+#[inline(always)]
+pub fn select(first: bool, a: f32, b: f32) -> f32 {
+    let mask = (first as u32).wrapping_neg();
+    f32::from_bits((a.to_bits() & mask) | (b.to_bits() & !mask))
+}
+
 /// Largest magnitude in `x` and `p`.
 #[inline]
 pub fn peak(p: f32, x: &[f32]) -> f32 {

@@ -6,6 +6,8 @@
 //! Settings given before the first sample (or after `reset()`) apply at once.
 
 use super::biquad::{Biquad, Biquad2, Coeffs, BUTTER4_Q};
+use super::util::select;
+use super::BLOCK;
 
 // ---------------------------------------------------------------------------------------------
 // Parameter glides and small filters
@@ -73,6 +75,16 @@ impl<const N: usize> Glide<N> {
         }
         self.moving = moving;
         true
+    }
+
+    /// Moves on by up to `n` samples, but not past the next change; returns by how many.
+    fn skip(&mut self, n: usize) -> usize {
+        if !self.moving {
+            return n;
+        }
+        let k = n.min((GLIDE_STEP - 1 - self.tick) as usize);
+        self.tick += k as u32;
+        k
     }
 }
 
@@ -301,34 +313,58 @@ impl Harmonics {
         self.lp3.reset();
     }
 
-    /// `b`: what the band adds; `dry`: the signal the harmonics join; `drive`: see `Drive`.
-    #[inline]
-    fn process(&mut self, b: f32, dry: f32, drive: f32) -> f32 {
-        self.gain += (self.target - self.gain) * self.glide;
-        // the peak, not the average: voices are spiky, and the polynomials only stay clean
-        // within +-1
-        let e = b.abs();
-        self.env += (e - self.env) * if e > self.env { self.att } else { self.rel };
-        let a = self.env;
-        let (s2, s3) = if self.band_limit {
-            let s2 = self.lp2.process(b);
-            (s2, self.lp3.process(s2))
-        } else {
-            (b, b)
-        };
-        // normalised to a unit sine, Chebyshev polynomials give clean 2nd and 3rd harmonics
-        let inv = 1.0 / (a + 1e-6);
-        let u2 = soft_limit(s2 * inv);
-        let u3 = soft_limit(s3 * inv);
-        let g = a * drive * self.gain;
-        let h2 = g * self.k2 * (2.0 * u2 * u2 - 1.0);
-        if self.k3 != 0.0 {
-            let h3 = g * drive.sqrt() * self.k3 * (4.0 * u3 * u3 - 3.0) * u3;
-            let y = self.orders.process::<2>([h2, h3], dry, self.slow, self.flip);
-            y[0] + y[1]
-        } else {
-            self.orders.process::<1>([h2, 0.0], dry, self.slow, self.flip)[0]
+    /// Switched off, but still fading out.
+    fn fades_out(&self) -> bool {
+        self.target <= 0.0 && self.gain > 1e-6
+    }
+
+    /// A block. `b`: what the band adds, or where its harmonics come from; `dry`: the signal they
+    /// are added to in `out`; `drive`: see `Drive`.
+    fn add_to(&mut self, out: &mut [f32], b: &[f32], dry: &[f32], drive: &[f32]) {
+        let n = b.len().min(BLOCK);
+        let (mut env, mut gain) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (mut s2, mut s3) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (att, rel, band_limit) = (self.att, self.rel, self.band_limit);
+        let (mut lp2, mut lp3) = (self.lp2, self.lp3);
+        for k in 0..n {
+            self.gain += (self.target - self.gain) * self.glide;
+            gain[k] = self.gain;
+            // the peak, not the average: voices are spiky, and the polynomials only stay clean
+            // within +-1
+            let e = b[k].abs();
+            self.env += (e - self.env) * select(e > self.env, att, rel);
+            env[k] = self.env;
+            if band_limit {
+                s2[k] = lp2.process(b[k]);
+                s3[k] = lp3.process(s2[k]);
+            } else {
+                (s2[k], s3[k]) = (b[k], b[k]);
+            }
         }
+        (self.lp2, self.lp3) = (lp2, lp3);
+        // normalised to a unit sine, Chebyshev polynomials give clean 2nd and 3rd harmonics
+        let (mut h2, mut h3) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for k in 0..n {
+            let a = env[k];
+            let inv = 1.0 / (a + 1e-6);
+            let u2 = soft_limit(s2[k] * inv);
+            let u3 = soft_limit(s3[k] * inv);
+            let g = a * drive[k] * gain[k];
+            h2[k] = g * self.k2 * (2.0 * u2 * u2 - 1.0);
+            h3[k] = g * drive[k].sqrt() * self.k3 * (4.0 * u3 * u3 - 3.0) * u3;
+        }
+        let mut orders = self.orders;
+        if self.k3 != 0.0 {
+            for k in 0..n {
+                let y = orders.process::<2>([h2[k], h3[k]], dry[k], self.slow, self.flip);
+                out[k] += y[0] + y[1];
+            }
+        } else {
+            for k in 0..n {
+                out[k] += orders.process::<1>([h2[k], 0.0], dry[k], self.slow, self.flip)[0];
+            }
+        }
+        self.orders = orders;
     }
 }
 
@@ -346,11 +382,12 @@ impl Drive {
         Self { pow: 0.0, att: 1.0 - (-1.0 / (0.005 * sr)).exp(), rel: 1.0 - (-1.0 / (0.060 * sr)).exp() }
     }
 
-    #[inline]
-    fn process(&mut self, x: f32) -> f32 {
-        let e = x * x;
-        self.pow += (e - self.pow) * if e > self.pow { self.att } else { self.rel };
-        (self.pow.sqrt() * (1.0 / HARM_REF)).min(1.4)
+    fn process_block(&mut self, x: &[f32], out: &mut [f32]) {
+        for (x, out) in x.iter().zip(out) {
+            let e = x * x;
+            self.pow += (e - self.pow) * select(e > self.pow, self.att, self.rel);
+            *out = (self.pow.sqrt() * (1.0 / HARM_REF)).min(1.4);
+        }
     }
 }
 
@@ -520,43 +557,64 @@ impl CleanEq {
         self.now = Some(s);
     }
 
-    #[inline]
+    /// One sample.
     pub fn process(&mut self, x: f32) -> f32 {
-        self.fresh = false;
-        if self.glide.advance() {
-            self.apply();
-        }
-        let y0 = self.hp[0].process(x);
-        let mut y = self.hp[1].process(y0);
-        if self.lp_want || self.lp_mix > 0.0 {
-            if self.lp_mix <= 0.0 {
-                self.lp.iter_mut().for_each(|b| b.reset());
-            }
-            let y1 = self.lp[0].process(y);
-            let yl = self.lp[1].process(y1);
-            self.lp_mix = if self.lp_want { (self.lp_mix + self.fade).min(1.0) } else { (self.lp_mix - self.fade).max(0.0) };
-            y = if self.lp_mix >= 1.0 { yl } else { y + (yl - y) * self.lp_mix };
-        }
-        let m = self.mud.process(y);
-        let d = self.mid.process(m);
-        let mut out = d;
-        if !self.h_mud.active() && !self.h_mid.active() {
-            return out;
-        }
-        let drive = self.drive.process(x);
-        // what each boosting bell adds, turned into harmonics
-        if self.h_mud.active() {
-            out += self.h_mud.process(m - y, d, drive);
-        }
-        if self.h_mid.active() {
-            out += self.h_mid.process(d - m, d, drive);
-        }
-        out
+        let mut x = [x];
+        self.process_block(&mut x);
+        x[0]
     }
 
     /// A block, in place.
     pub fn process_block(&mut self, x: &mut [f32]) {
-        x.iter_mut().for_each(|x| *x = self.process(*x));
+        self.fresh = false;
+        let mut at = 0;
+        while at < x.len() {
+            if self.glide.advance() {
+                self.apply();
+            }
+            // up to the next new coefficients; one by one while harmonics fade out
+            let fades = self.h_mud.fades_out() || self.h_mid.fades_out();
+            let n = if fades { 1 } else { 1 + self.glide.skip(x.len() - at - 1) };
+            self.run(&mut x[at..at + n]);
+            at += n;
+        }
+    }
+
+    fn run(&mut self, x: &mut [f32]) {
+        let n = x.len().min(BLOCK);
+        // what each boosting bell adds
+        let (mut mud, mut mid) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let mut d = [0.0; BLOCK];
+        for k in 0..n {
+            let y0 = self.hp[0].process(x[k]);
+            let mut y = self.hp[1].process(y0);
+            if self.lp_want || self.lp_mix > 0.0 {
+                if self.lp_mix <= 0.0 {
+                    self.lp.iter_mut().for_each(|b| b.reset());
+                }
+                let y1 = self.lp[0].process(y);
+                let yl = self.lp[1].process(y1);
+                self.lp_mix = if self.lp_want { (self.lp_mix + self.fade).min(1.0) } else { (self.lp_mix - self.fade).max(0.0) };
+                y = if self.lp_mix >= 1.0 { yl } else { y + (yl - y) * self.lp_mix };
+            }
+            let m = self.mud.process(y);
+            d[k] = self.mid.process(m);
+            (mud[k], mid[k]) = (m - y, d[k] - m);
+        }
+        let d = &d[..n];
+        if !self.h_mud.active() && !self.h_mid.active() {
+            x.copy_from_slice(d);
+            return;
+        }
+        let mut drive = [0.0; BLOCK];
+        self.drive.process_block(x, &mut drive);
+        x.copy_from_slice(d);
+        // what each boosting bell adds, turned into harmonics
+        for (h, b) in [(&mut self.h_mud, &mud), (&mut self.h_mid, &mid)] {
+            if h.active() {
+                h.add_to(x, &b[..n], d, &drive);
+            }
+        }
     }
 }
 
@@ -744,45 +802,75 @@ impl ToneEq {
         self.now = Some(s);
     }
 
-    #[inline]
+    /// One sample.
     pub fn process(&mut self, x: f32) -> f32 {
-        self.fresh = false;
-        if self.glide.advance() {
-            self.apply();
-        }
-        let l = self.low.process(x);
-        let p = self.pres.process(l);
-        let dry = self.air.process(p);
-        if !self.h_low.active() && !self.h_pres.active() && !self.h_air.active() {
-            return dry;
-        }
-        let drive = self.drive.process(x);
-        let mut out = dry;
-        if self.h_low.active() {
-            let s0 = self.low_src[0].process(x);
-            let s = self.low_src[1].process(s0) * self.low_boost;
-            out += self.h_low.process(s, dry, drive);
-        }
-        if self.h_pres.active() {
-            out += self.h_pres.process(p - l, dry, drive);
-        }
-        if self.h_air.active() {
-            let s0 = self.air_src[0].process(x);
-            let s = self.air_src[1].process(s0);
-            if self.duck != self.duck_t {
-                self.duck = self.duck_t + (self.duck - self.duck_t) * self.duck_c;
-                if (self.duck - self.duck_t).abs() < 1e-6 {
-                    self.duck = self.duck_t;
-                }
-            }
-            out += self.h_air.process(s, dry, drive) * self.duck;
-        }
-        out
+        let mut x = [x];
+        self.process_block(&mut x);
+        x[0]
     }
 
     /// A block, in place.
     pub fn process_block(&mut self, x: &mut [f32]) {
-        x.iter_mut().for_each(|x| *x = self.process(*x));
+        self.fresh = false;
+        let mut at = 0;
+        while at < x.len() {
+            if self.glide.advance() {
+                self.apply();
+            }
+            // up to the next new coefficients; one by one while harmonics fade out
+            let fades = [&self.h_low, &self.h_pres, &self.h_air].iter().any(|h| h.fades_out());
+            let n = if fades { 1 } else { 1 + self.glide.skip(x.len() - at - 1) };
+            self.run(&mut x[at..at + n]);
+            at += n;
+        }
+    }
+
+    fn run(&mut self, x: &mut [f32]) {
+        let n = x.len().min(BLOCK);
+        let on = [self.h_low.active(), self.h_pres.active(), self.h_air.active()];
+        // what each band adds, or where its harmonics come from
+        let (mut low, mut pres, mut air) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        let mut dry = [0.0; BLOCK];
+        for (k, &x) in x[..n].iter().enumerate() {
+            let l = self.low.process(x);
+            let p = self.pres.process(l);
+            dry[k] = self.air.process(p);
+            pres[k] = p - l;
+            if on[0] {
+                let s = self.low_src[0].process(x);
+                low[k] = self.low_src[1].process(s) * self.low_boost;
+            }
+            if on[2] {
+                let s = self.air_src[0].process(x);
+                air[k] = self.air_src[1].process(s);
+            }
+        }
+        let dry = &dry[..n];
+        if on == [false; 3] {
+            x.copy_from_slice(dry);
+            return;
+        }
+        let mut drive = [0.0; BLOCK];
+        self.drive.process_block(x, &mut drive);
+        x.copy_from_slice(dry);
+        for (h, b) in [(&mut self.h_low, &low), (&mut self.h_pres, &pres)] {
+            if h.active() {
+                h.add_to(x, &b[..n], dry, &drive);
+            }
+        }
+        if on[2] {
+            let mut h = [0.0; BLOCK];
+            self.h_air.add_to(&mut h, &air[..n], dry, &drive);
+            for (x, h) in x.iter_mut().zip(h) {
+                if self.duck != self.duck_t {
+                    self.duck = self.duck_t + (self.duck - self.duck_t) * self.duck_c;
+                    if (self.duck - self.duck_t).abs() < 1e-6 {
+                        self.duck = self.duck_t;
+                    }
+                }
+                *x += h * self.duck;
+            }
+        }
     }
 }
 
