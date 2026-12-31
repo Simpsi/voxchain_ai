@@ -91,6 +91,7 @@ impl Gate {
         self.env = 0.0;
         self.gain = 1.0;
         self.open = true;
+        self.hold_left = 0;
         self.sc_hp.reset();
         self.breath.reset();
     }
@@ -1221,6 +1222,22 @@ mod tests {
             }
         }
         assert!(peak > 0.25, "gate should open for loud signal, peak {peak}");
+    }
+
+    #[test]
+    fn gate_reset_forgets_the_hold() {
+        // noise after a stop: the gate closes as fast as in a new instance
+        let sr = 48000.0;
+        let mut g = Gate::new(sr);
+        g.set_params(-40.0, 30.0, 1.0, 300.0, 50.0);
+        let quiet = sine(sr, 1000.0, 0.001, 4800);
+        let fresh: Vec<f32> = quiet.iter().map(|x| g.process(*x)).collect();
+        sine(sr, 1000.0, 0.3, 4800).iter().for_each(|x| {
+            g.process(*x);
+        });
+        g.reset();
+        let again: Vec<f32> = quiet.iter().map(|x| g.process(*x)).collect();
+        assert!(fresh == again, "the old hold keeps the gate open");
     }
 
     #[test]

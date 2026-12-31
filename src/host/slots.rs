@@ -185,7 +185,7 @@ pub struct HostSlots {
     setup: Mutex<Option<(f64, HostMode)>>,
     /// VoxChain is processing (between activate and deactivate)
     processing: AtomicBool,
-    /// a hosted plugin's own window changed its state (set by the audio thread)
+    /// the slots or the state of a hosted plugin changed: the project needs saving
     dirty: Arc<AtomicBool>,
     jobs: Mutex<VecDeque<SlotJob>>,
     /// the latest queued restore, until it ran (a save in between stores this)
@@ -387,7 +387,9 @@ impl HostSlots {
     }
 
     /// Runs every slot at `pos`, in slot order, in place. Bypassed slots delay by their latency.
+    /// `t.behind` is the latency in front of the first one.
     pub fn process(&self, pos: SlotPos, l: &mut [f32], r: &mut [f32], t: &Transport, offset: usize) {
+        let mut t = *t;
         for slot in &self.slots {
             if !slot.runs_at(pos) {
                 continue;
@@ -396,12 +398,13 @@ impl HostSlots {
             if let Some(mut g) = slot.proc.try_lock() {
                 if let Some(p) = g.as_mut() {
                     if bypass {
-                        p.process_bypassed(l, r);
+                        p.process_bypassed(l, r, &t, offset);
                     } else {
-                        p.process(l, r, t, offset);
+                        p.process(l, r, &t, offset);
                     }
                 }
             }
+            t.behind += slot.latency.load(Ordering::Relaxed);
         }
     }
 
@@ -410,6 +413,15 @@ impl HostSlots {
         self.slots
             .iter()
             .filter(|s| s.loaded.load(Ordering::Acquire))
+            .map(|s| s.latency.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// The part of [`latency`](Self::latency) that lies in front of the slots at `pos`.
+    pub fn latency_before(&self, pos: SlotPos) -> u32 {
+        self.slots
+            .iter()
+            .filter(|s| s.loaded.load(Ordering::Acquire) && s.pos.load(Ordering::Relaxed) < pos as u8)
             .map(|s| s.latency.load(Ordering::Relaxed))
             .sum()
     }
@@ -425,7 +437,8 @@ impl HostSlots {
         }
     }
 
-    /// Whether a hosted plugin's own window changed its state since the last call.
+    /// Whether the user changed the slots or a hosted plugin's own window its state since the
+    /// last call.
     pub fn take_dirty(&self) -> bool {
         self.dirty.load(Ordering::Relaxed) && self.dirty.swap(false, Ordering::AcqRel)
     }
@@ -568,18 +581,28 @@ impl HostSlots {
         *slot.cfg.lock() = cfg;
     }
 
+    /// GUI: the user moved the slot.
     pub fn set_pos(&self, i: usize, pos: SlotPos) {
         if let Some(s) = self.slots.get(i) {
             s.pos.store(pos as u8, Ordering::Relaxed);
             s.cfg.lock().pos = pos;
+            self.changed();
         }
     }
 
+    /// GUI: the user switched the slot off or on.
     pub fn set_bypass(&self, i: usize, bypass: bool) {
         if let Some(s) = self.slots.get(i) {
             s.bypass.store(bypass, Ordering::Relaxed);
             s.cfg.lock().bypass = bypass;
+            self.changed();
         }
+    }
+
+    /// The user changed the slots. They are no parameters, so FL only asks to save the project
+    /// if it is told (the audio thread does that, see [`take_dirty`](Self::take_dirty)).
+    fn changed(&self) {
+        self.dirty.store(true, Ordering::Release);
     }
 
     /// Cheap (called several times per frame): copies only small fields.
@@ -740,11 +763,17 @@ impl HostSlots {
             SlotJob::Load { path, class_name, pos, label } => match self.first_free() {
                 None => self.notice("Alle 4 Plugin-Slots sind belegt".into(), false),
                 Some(i) => match self.load(i, &path, class_name.as_deref(), pos) {
-                    Ok(name) => self.notice(format!("✔ {name} geladen ({})", pos.label()), true),
+                    Ok(name) => {
+                        self.changed();
+                        self.notice(format!("✔ {name} geladen ({})", pos.label()), true)
+                    }
                     Err(e) => self.notice(format!("{label}: {e}"), false),
                 },
             },
-            SlotJob::Unload(i) => self.unload(i),
+            SlotJob::Unload(i) => {
+                self.unload(i);
+                self.changed();
+            }
             SlotJob::SavePreset { spec, dir } => match user_presets::save_in(&dir, &spec, self.collect()) {
                 Ok(_) => self.notices.lock().push(SlotNotice {
                     text: format!("✔ Preset „{}“ gespeichert", spec.name),
@@ -768,6 +797,7 @@ impl HostSlots {
                     }
                 }
                 if let Some(name) = label {
+                    self.changed();
                     let failed = self.slots.iter().filter(|s| s.error.lock().is_some()).count();
                     if failed > 0 {
                         self.notice(format!("„{name}“ geladen, {failed} von {n} Plugins fehlen"), false);
@@ -944,9 +974,10 @@ impl HostSlots {
                 if let Some(inst) = inst {
                     inst.set_state(&unb64(&cfg.comp_state), &unb64(&cfg.ctrl_state));
                 }
-                self.set_pos(i, cfg.pos);
-                self.set_bypass(i, cfg.bypass);
+                self.slots[i].pos.store(cfg.pos as u8, Ordering::Relaxed);
+                self.slots[i].bypass.store(cfg.bypass, Ordering::Relaxed);
                 let mut cur = self.slots[i].cfg.lock();
+                (cur.pos, cur.bypass) = (cfg.pos, cfg.bypass);
                 cur.comp_state = cfg.comp_state.clone();
                 cur.ctrl_state = cfg.ctrl_state.clone();
                 continue;
@@ -1191,6 +1222,90 @@ mod tests {
         assert!(!slots.view(0).used && !slots.pending());
         slots.configure(48000.0);
         assert!(slots.exclusive().is_some());
+    }
+
+    #[test]
+    fn latency_before_a_position() {
+        let slots = HostSlots::default();
+        for (i, (pos, lat)) in [(SlotPos::Post, 2048), (SlotPos::Pre, 100), (SlotPos::Mid, 30)].into_iter().enumerate() {
+            slots.slots[i].pos.store(pos as u8, Ordering::Relaxed);
+            slots.slots[i].latency.store(lat, Ordering::Relaxed);
+            slots.slots[i].loaded.store(true, Ordering::Release);
+        }
+        assert_eq!(slots.latency(), 2178);
+        assert_eq!(SlotPos::ALL.map(|p| slots.latency_before(p)), [0, 100, 130]);
+    }
+
+    #[test]
+    fn slot_changes_by_the_user_mark_the_project_as_changed() {
+        let slots = HostSlots::new_shared();
+        let gone = SlotConfig { path: "/nowhere/Gone.vst3".into(), name: "Gone".into(), bypass: true, pos: SlotPos::Post, ..Default::default() };
+        // the host loads a project: nothing to save
+        slots.restore_from_host(vec![gone.clone()]);
+        assert!(!slots.take_dirty());
+        // the user changes something: FL has to ask before it closes the project
+        slots.set_bypass(0, false);
+        assert!(slots.take_dirty() && !slots.take_dirty());
+        slots.set_pos(0, SlotPos::Mid);
+        assert!(slots.take_dirty());
+        slots.post(SlotJob::Unload(0));
+        slots.run_deferred();
+        assert!(slots.take_dirty());
+        // a preset brings its plugins
+        slots.post(SlotJob::Restore { cfgs: vec![gone.clone()], label: Some("Lead".into()) });
+        slots.run_deferred();
+        assert!(slots.take_dirty());
+        // a project load that had to wait, and a load that failed
+        slots.enqueue(SlotJob::Restore { cfgs: vec![gone], label: None });
+        slots.post(SlotJob::Load { path: "/nowhere/Else.vst3".into(), class_name: None, pos: SlotPos::Pre, label: "Else".into() });
+        slots.run_deferred();
+        assert!(!slots.take_dirty());
+    }
+
+    #[test]
+    fn knobs_turned_while_bypassed_reach_the_plugin() {
+        // needs a built VoxChain bundle, like tests/hosting.rs
+        let Some(path) = std::env::var_os("VOXCHAIN_TEST_VST3").map(PathBuf::from) else {
+            eprintln!("VOXCHAIN_TEST_VST3 not set, skipping");
+            return;
+        };
+        use vst3::Steinberg::Vst::IEditControllerTrait;
+        let gain = |inst: &Instance, set: Option<f64>| {
+            let c = inst.controller.as_ref().unwrap();
+            let id = (0..unsafe { c.getParameterCount() })
+                .find_map(|i| unsafe {
+                    let mut info = std::mem::zeroed::<vst3::Steinberg::Vst::ParameterInfo>();
+                    c.getParameterInfo(i, &mut info);
+                    (crate::host::com::read_wstr(&info.title) == "Output Gain").then_some(info.id)
+                })
+                .expect("Output Gain");
+            if let Some(v) = set {
+                inst.edits.push(id, v);
+            }
+            unsafe { c.getParamNormalized(id) }
+        };
+        let slots = HostSlots::new_shared();
+        slots.configure(48000.0);
+        slots.load(0, &path, None, SlotPos::Post).expect("load");
+        slots.set_bypass(0, true);
+        let inst = slots.slots[0].inst.lock().clone().unwrap();
+        let t = Transport { sample_rate: 48000.0, tempo: 120.0, ..Default::default() };
+        let run = |x: f32| {
+            let (mut l, mut r) = ([x; 64], [x; 64]);
+            slots.process(SlotPos::Post, &mut l, &mut r, &t, 0);
+            l
+        };
+        let lat = slots.latency() as usize;
+        for _ in 0..(lat / 64 + 2) {
+            run(0.25);
+        }
+        gain(&inst, Some(0.1));
+        // the bypassed slot stays a plain delay while the plugin takes the change
+        assert!(run(0.25).iter().all(|v| *v == 0.25));
+        let saved = slots.snapshot();
+        let again = Instance::create(&path, unhex(&saved[0].cid), None).expect("create");
+        again.set_state(&unb64(&saved[0].comp_state), &unb64(&saved[0].ctrl_state));
+        assert!((gain(&again, None) - 0.1).abs() < 0.01, "saved {}", gain(&again, None));
     }
 
     #[test]

@@ -1246,7 +1246,97 @@ fn extract_json(text: &str) -> Option<Value> {
     // only if strict parsing fails: an editor may have turned the JSON quotes into typographic
     // ones (German „…“ inside string values must stay untouched, hence this order)
     let cleaned = raw.replace(['“', '”', '„'], "\"");
-    serde_json::from_str::<Value>(&cleaned).ok().filter(|v| v.is_object())
+    // then the slips of a language model: a German quote closed with a plain one ends the string
+    // too early, line breaks inside a text, comments, trailing commas
+    [cleaned.clone(), repair_json(raw), repair_json(&cleaned)]
+        .iter()
+        .find_map(|t| serde_json::from_str::<Value>(t).ok().filter(|v| v.is_object()))
+}
+
+/// Almost-JSON made strict: quotes inside a text are escaped (a quote only ends a string where
+/// JSON goes on after it), line breaks in it too; comments, trailing commas and "+3" are cleaned up.
+fn repair_json(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let next = |mut i: usize| {
+        while c.get(i).is_some_and(|x| x.is_whitespace()) {
+            i += 1;
+        }
+        i
+    };
+    let comment = |i: usize| c.get(i) == Some(&'/') && matches!(c.get(i + 1), Some('/' | '*'));
+    // `"name":` starts at `i`
+    let key_at = |i: usize| {
+        let len = c.iter().skip(i + 1).take_while(|x| x.is_alphanumeric() || **x == '_').count();
+        c.get(i) == Some(&'"') && c.get(i + 1 + len) == Some(&'"') && c.get(next(i + len + 2)) == Some(&':')
+    };
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut arrays: Vec<bool> = Vec::new();
+    // inside a string: whether it is a key
+    let mut string: Option<bool> = None;
+    let mut i = 0;
+    while i < c.len() {
+        let x = c[i];
+        let in_array = arrays.last() == Some(&true);
+        if let Some(key) = string {
+            match x {
+                '\\' => {
+                    out.push(x);
+                    out.extend(c.get(i + 1));
+                    i += 1;
+                }
+                '"' => {
+                    let n = next(i + 1);
+                    let ends = match c.get(n) {
+                        Some(':') => key,
+                        Some(',') => {
+                            let m = next(n + 1);
+                            comment(m) || matches!(c.get(m), Some('}' | ']')) || if in_array { matches!(c.get(m), Some('"' | '{' | '[')) } else { key_at(m) }
+                        }
+                        Some('}' | ']') | None => true,
+                        _ => comment(n),
+                    };
+                    if ends {
+                        string = None;
+                    } else {
+                        out.push('\\');
+                    }
+                    out.push('"');
+                }
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push(' '),
+                x if x.is_control() => {}
+                _ => out.push(x),
+            }
+        } else if comment(i) {
+            let line = c[i + 1] == '/';
+            i += 2;
+            while i < c.len() && !(if line { c[i] == '\n' } else { c[i] == '/' && c[i - 1] == '*' }) {
+                i += 1;
+            }
+        } else {
+            match x {
+                '"' => {
+                    string = Some(!in_array && out.trim_end().ends_with(['{', ',']));
+                    out.push(x);
+                }
+                '{' | '[' => {
+                    arrays.push(x == '[');
+                    out.push(x);
+                }
+                '}' | ']' => {
+                    arrays.pop();
+                    out.truncate(out.trim_end().trim_end_matches(',').len());
+                    out.push(x);
+                }
+                '+' => {}
+                // non-breaking spaces from a web page
+                x if x.is_whitespace() => out.push(' '),
+                _ => out.push(x),
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Top-level keys of a pasted chain that are not settings.
@@ -1385,7 +1475,13 @@ fn loose_number(s: &str, key: &str) -> Option<f64> {
         .map(|(i, _)| i)
         .unwrap_or(t.len());
     let x: f64 = t[..end].parse().ok()?;
-    let factor = match t[end..].trim().trim_end_matches('.') {
+    let unit = t[end..].trim().trim_end_matches('.');
+    // "12.000 Hz" is twelve thousand: nobody writes a frequency or a time with three decimals
+    let thousands = matches!(unit, "" | "hz" | "ms")
+        && (key.ends_with("_hz") || key.ends_with("_ms"))
+        && t[..end].split_once('.').is_some_and(|(a, b)| b.len() == 3 && !a.trim_start_matches(['-', '+', '0']).is_empty());
+    let x = if thousands { 1000.0 * x } else { x };
+    let factor = match unit {
         "" | "db" | "dbfs" | "hz" | "%" | "pct" | "prozent" | "percent" | "ct" | "cent" | "cents" | "st" | "semi"
         | "semitones" | "halbtöne" | "x" | "db/oct" | "db/okt" => 1.0,
         "khz" | "k" => 1000.0,
@@ -2641,6 +2737,10 @@ mod tests {
         assert_eq!(parse_slope("12 dB/oct"), Some(Slope::Db12));
         assert_eq!(loose_number("1/4", "time_ms"), None);
         assert_eq!(loose_number("+2 st", "pitch_semi"), Some(2.0));
+        // thousands written with a point or comma, not decimals
+        for (t, k, want) in [("12.000 Hz", "air_hz", 12000.0), ("3,200", "presence_hz", 3200.0), ("1.500 ms", "time_ms", 1500.0), ("0.050 ms", "attack_ms", 0.05), ("2.125 kHz", "mid_hz", 2125.0), ("1.250", "mid_q", 1.25)] {
+            assert_eq!(loose_number(t, k), Some(want), "{t}");
+        }
         // nothing usable at all
         let e = parse_pasted("{\"tune\": {\"key\": \"Q\"}}", &ChainSpec::default()).unwrap_err();
         assert!(e.contains("tune.key"), "{e}");
@@ -2727,6 +2827,27 @@ mod tests {
         spec.settings.tune.rec = true;
         let resp = json!({"content": [{"type": "tool_use", "id": "t", "name": TOOL_NAME, "input": serde_json::to_value(&spec).unwrap()}]});
         assert!(!parse_response(&resp).unwrap().0.unwrap().settings.tune.rec);
+    }
+
+    #[test]
+    fn pasted_almost_json_is_repaired() {
+        let cur = ChainSpec::default();
+        // typical slips: a German quote closed with ", a line break inside a text, comments,
+        // trailing commas, non-breaking spaces
+        let text = "Hier deine Chain:\n```json\n{\n\u{a0}\u{a0}\"name\": \"Rage Lead\", // hart\n  \"explanation\": \"Für den „Rage\"-Sound ist der Tune hart (\"0 ms\"), dazu \"Fuzz\".\nStell noch die Tonart ein: \"A-Moll\".\",\n  \"tune\": {\"enabled\": true, \"key\": \"A\", \"retune_ms\": 0,},\n  /* Zerre */\n  \"saturation\": {\"enabled\": true, \"mode\": \"fuzz\"},\n  \"external_plugins\": [],\n}\n```\nViel Spaß!";
+        let p = parse_pasted(text, &cur).expect("repaired");
+        assert_eq!(p.spec.name, "Rage Lead");
+        assert_eq!(p.spec.explanation, "Für den „Rage\"-Sound ist der Tune hart (\"0 ms\"), dazu \"Fuzz\".\nStell noch die Tonart ein: \"A-Moll\".");
+        let s = &p.spec.settings;
+        assert!(s.tune.enabled && s.tune.retune_ms == 0.0 && s.tune.key == Key::A);
+        assert!(s.saturation.enabled && s.saturation.mode == SatType::Fuzz);
+        // a quoted word right before a comma, and in the plugin settings
+        let text = r#"{"explanation": "Klingt "dreckig", "laut" und nah.", "external_plugins": [{"plugin": "Soothe2", "settings": "Modus "soft", Depth 3"}], "reverb": {"mix_pct": 30}}"#;
+        let p = parse_pasted(text, &cur).expect("repaired");
+        assert_eq!(p.spec.settings.reverb.mix_pct, 30.0);
+        assert_eq!(p.spec.external_plugins[0].settings, "Modus \"soft\", Depth 3");
+        // cut off in the middle stays an error
+        assert!(parse_pasted(r#"{"name": "Halb", "reverb": {"mix_pct": 3"#, &cur).is_err());
     }
 
     #[test]

@@ -436,6 +436,53 @@ pub struct Transport {
     pub pos_beats: Option<f64>,
     pub bar_start_beats: Option<f64>,
     pub time_sig: Option<(i32, i32)>,
+    /// latency in front of the plugin (samples): the audio it gets lags behind the host's
+    /// position by this much
+    pub behind: u32,
+}
+
+impl Transport {
+    /// What the plugin is told, `offset` samples into the host's buffer: the song position of
+    /// the audio it gets, so a tempo-synced plugin stays on the beat. Never negative unless the
+    /// host's position is (count-in): not every plugin can handle that.
+    fn context(&self, offset: usize) -> ProcessContext {
+        let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
+        ctx.sampleRate = self.sample_rate;
+        ctx.tempo = self.tempo;
+        let mut state = ProcessContext_::StatesAndFlags_::kTempoValid;
+        if self.playing {
+            state |= ProcessContext_::StatesAndFlags_::kPlaying;
+        }
+        let behind = if self.playing { self.behind } else { 0 };
+        if let Some(p) = self.pos_samples {
+            let host = p + offset as i64;
+            let at = host - behind as i64;
+            ctx.projectTimeSamples = if host >= 0 { at.max(0) } else { at };
+            ctx.continousTimeSamples = ctx.projectTimeSamples;
+        }
+        let beats = |samples: f64| samples / self.sample_rate.max(1.0) * self.tempo / 60.0;
+        if let Some(b) = self.pos_beats {
+            let host = b + beats(offset as f64);
+            let at = host - beats(behind as f64);
+            ctx.projectTimeMusic = if host >= 0.0 { at.max(0.0) } else { at };
+            state |= ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid;
+        }
+        let (num, den) = self.time_sig.unwrap_or((4, 4));
+        ctx.timeSigNumerator = num;
+        ctx.timeSigDenominator = den;
+        state |= ProcessContext_::StatesAndFlags_::kTimeSigValid;
+        if let Some(b) = self.bar_start_beats {
+            // the audio may still belong to the bar before
+            let bar = 4.0 * num as f64 / den.max(1) as f64;
+            let early = b - ctx.projectTimeMusic;
+            ctx.barPositionMusic = if self.pos_beats.is_some() && behind > 0 && early > 0.0 && bar > 0.0 { b - (early / bar).ceil() * bar } else { b };
+            state |= ProcessContext_::StatesAndFlags_::kBarPositionValid;
+        }
+        #[allow(clippy::unnecessary_cast)] // the flags are i32 on Windows
+        let state = state as u32;
+        ctx.state = state;
+        ctx
+    }
 }
 
 /// Audio-thread side of a hosted plugin.
@@ -532,7 +579,12 @@ impl Processor {
     }
 
     /// Bypassed slot: the input comes out delayed by the plugin's latency.
-    pub fn process_bypassed(&mut self, l: &mut [f32], r: &mut [f32]) {
+    pub fn process_bypassed(&mut self, l: &mut [f32], r: &mut [f32], t: &Transport, offset: usize) {
+        // knobs turned in the plugin's window reach it only through a process call; without one
+        // they would be missing in a project saved now (what comes out is thrown away)
+        if self.inst.edits.waiting() {
+            self.call_plugin(l, r, t, offset);
+        }
         self.poll_plugin();
         self.was_bypassed = true;
         let n = l.len().min(r.len());
@@ -588,6 +640,31 @@ impl Processor {
             self.dry[(self.dry_pos + k) % cap] = [l[k], r[k]];
         }
         self.dry_pos = (self.dry_pos + n) % cap;
+        let ok = self.call_plugin(l, r, t, offset);
+
+        self.poll_plugin();
+        if !ok {
+            return; // keep the dry signal
+        }
+        let main_out = self.inst.out_buses.first().copied().unwrap_or(0);
+        let (a, b) = if main_out >= 2 { (0, 1) } else { (0, 0) };
+        if main_out >= 1 {
+            // a misbehaving plugin must not poison VoxChain's filters with NaN/Inf
+            let clean = |v: f32| if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 };
+            for k in 0..n {
+                l[k] = clean(self.out_bufs[0][a][k]);
+                r[k] = clean(self.out_bufs[0][b][k]);
+            }
+        }
+    }
+
+    /// One process call with `l`/`r` as the main input and the waiting edits; the result is in
+    /// `out_bufs`. False if the plugin is not active or refused.
+    fn call_plugin(&mut self, l: &[f32], r: &[f32], t: &Transport, offset: usize) -> bool {
+        let n = l.len().min(r.len()).min(self.max);
+        if n == 0 || !self.inst.is_active() {
+            return false;
+        }
         let main_in = self.inst.in_buses.first().copied().unwrap_or(0);
         if main_in == 1 {
             for i in 0..n {
@@ -604,32 +681,7 @@ impl Processor {
         self.inst.edits.drain(|id, v| changes.add(id, v));
         self.out_changes.clear();
 
-        let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
-        ctx.sampleRate = t.sample_rate;
-        ctx.tempo = t.tempo;
-        let mut state = ProcessContext_::StatesAndFlags_::kTempoValid;
-        if t.playing {
-            state |= ProcessContext_::StatesAndFlags_::kPlaying;
-        }
-        if let Some(p) = t.pos_samples {
-            ctx.projectTimeSamples = p + offset as i64;
-            ctx.continousTimeSamples = ctx.projectTimeSamples;
-        }
-        if let Some(b) = t.pos_beats {
-            ctx.projectTimeMusic = b + offset as f64 / t.sample_rate.max(1.0) * t.tempo / 60.0;
-            state |= ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid;
-        }
-        if let Some(b) = t.bar_start_beats {
-            ctx.barPositionMusic = b;
-            state |= ProcessContext_::StatesAndFlags_::kBarPositionValid;
-        }
-        let (num, den) = t.time_sig.unwrap_or((4, 4));
-        ctx.timeSigNumerator = num;
-        ctx.timeSigDenominator = den;
-        state |= ProcessContext_::StatesAndFlags_::kTimeSigValid;
-        #[allow(clippy::unnecessary_cast)] // the flags are i32 on Windows
-        let state = state as u32;
-        ctx.state = state;
+        let mut ctx = t.context(offset);
 
         let mut data = ProcessData {
             processMode: HostMode::from_u8(self.inst.mode.load(Ordering::Relaxed)).vst3(),
@@ -645,21 +697,31 @@ impl Processor {
             outputEvents: ptr::null_mut(),
             processContext: &mut ctx,
         };
-        let ok = unsafe { self.inst.processor.process(&mut data) } == kResultOk;
+        unsafe { self.inst.processor.process(&mut data) == kResultOk }
+    }
+}
 
-        self.poll_plugin();
-        if !ok {
-            return; // keep the dry signal
-        }
-        let main_out = self.inst.out_buses.first().copied().unwrap_or(0);
-        let (a, b) = if main_out >= 2 { (0, 1) } else { (0, 0) };
-        if main_out >= 1 {
-            // a misbehaving plugin must not poison VoxChain's filters with NaN/Inf
-            let clean = |v: f32| if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 };
-            for k in 0..n {
-                l[k] = clean(self.out_bufs[0][a][k]);
-                r[k] = clean(self.out_bufs[0][b][k]);
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugins_behind_a_latency_get_the_position_of_their_audio() {
+        // 120 BPM, 48 kHz: 24000 samples per beat; bar 3 starts at beat 8
+        let t = Transport { sample_rate: 48_000.0, tempo: 120.0, playing: true, pos_samples: Some(192_000), pos_beats: Some(8.0), bar_start_beats: Some(8.0), time_sig: Some((4, 4)), behind: 0 };
+        let c = t.context(2400);
+        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic), (194_400, 8.1, 8.0));
+        // half a beat of latency in front (Tune, other slots): still in the bar before
+        let late = Transport { behind: 12_000, ..t };
+        let c = late.context(2400);
+        assert_eq!((c.projectTimeSamples, c.barPositionMusic), (182_400, 4.0));
+        assert!((c.projectTimeMusic - 7.6).abs() < 1e-9);
+        // start of the song: not negative, unless the host counts in
+        let c = Transport { pos_samples: Some(0), pos_beats: Some(0.0), bar_start_beats: Some(0.0), ..late }.context(64);
+        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic), (0, 0.0, 0.0));
+        let c = Transport { pos_samples: Some(-24_000), pos_beats: Some(-1.0), bar_start_beats: Some(-4.0), ..late }.context(0);
+        assert_eq!((c.projectTimeSamples, c.projectTimeMusic, c.barPositionMusic), (-36_000, -1.5, -4.0));
+        // standing still there is nothing to line up
+        assert_eq!(Transport { playing: false, ..late }.context(0).projectTimeSamples, 192_000);
     }
 }

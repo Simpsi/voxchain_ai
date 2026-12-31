@@ -69,15 +69,17 @@ pub fn list_in(dir: &Path) -> Vec<UserPreset> {
 /// edited by hand) or unusable get the defaults instead of hiding the whole preset.
 fn parse_preset(text: &str) -> Option<UserPreset> {
     let v: serde_json::Value = serde_json::from_str(crate::ai::strip_bom(text)).ok()?;
-    let (pasted, applied) = crate::ai::chain_from_value(&v, &{
+    let (mut pasted, applied) = crate::ai::chain_from_value(&v, &{
         // files from before 1.4.1 lack this and were made with the absolute threshold
         let mut base = ChainSpec::default();
         base.settings.deesser.relative = false;
         base
     }).ok()?;
-    let named = v.get("name").and_then(|n| n.as_str()).is_some_and(|n| !n.trim().is_empty());
-    if applied == 0 && !named {
-        return None;
+    match v.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()) {
+        // the whole name (an answer from Claude is cut to 40 characters)
+        Some(name) => pasted.spec.name = name.to_string(),
+        None if applied == 0 => return None,
+        None => {}
     }
     let slots = v
         .get("slots")
@@ -208,6 +210,13 @@ mod tests {
 
         delete(&l[0]).unwrap();
         assert_eq!(list_in(&d).len(), 1);
+
+        // a long name comes back whole: loading and saving it again replaces the same file
+        spec.name = "Lead für den neuen Song mit Oktave und viel Hall".into();
+        save_in(&d, &spec, Vec::new()).unwrap();
+        let long = list_in(&d).into_iter().find(|p| p.spec.name.starts_with("Lead für")).unwrap();
+        assert_eq!(long.spec.name, spec.name);
+        assert!(exists_in(&d, &long.spec.name));
         let _ = std::fs::remove_dir_all(&d);
     }
 
