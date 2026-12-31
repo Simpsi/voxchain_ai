@@ -1,11 +1,21 @@
 VOXCHAIN AI  ·  Vocal-Rack mit KI für FL Studio
-Version 1.8.2
+Version 1.8.3
 ================================================
 
 Alles-in-einem Vocal-Plugin: Gate, Tune, EQ, De-Esser, zwei Kompressoren,
 Sättigung, Tone/Air, Double, Effekte, Delay, Hall und Limiter, dazu 4 Slots für
 deine eigenen VST3-Plugins. Die KI (Claude) baut dir daraus eine komplette
 Chain, z. B. „bau mir eine Lucy-Bedroque-Chain“.
+
+NEU IN 1.8.3
+- Etwa halb so viel CPU-Last bei gleichem Klang
+- Automatisierte Effekte und „Throw“ treffen mit Tune genau ihr Wort, Effekte
+  im FL-Tempo bleiben auch mit Plugins in den Slots auf dem Beat
+- FL fragt wieder nach dem Speichern, wenn du nur Slots geändert hast
+- Zwei Presets schnell hintereinander vermischen sich nicht mehr
+- Oberfläche: einheitliche Fenster, besser lesbar, Esc schließt das oberste
+  Fenster, Shift + Mausrad stellt fein ein
+- Alle Änderungen: CHANGELOG.md auf GitHub
 
 NEU IN 1.8.2
 - Behoben: Ohne Beat am Sidechain blieb „Einmessen“ im Mikro-Profil gesperrt

@@ -635,18 +635,29 @@ impl VoxDsp {
         }
     }
 
-    /// The whole chain for one sample (no plugin slots): the four stages with blocks of one.
-    /// `beat` is the (optional) sidechain input.
-    pub fn process(&mut self, l: f32, r: f32, beat: (f32, f32)) -> (f32, f32) {
-        let b = clean_beat(beat);
-        let beat = [0.5 * (b.0 + b.1)];
-        let (mut vin, mut voice) = ([0.0], [Voice::default()]);
-        self.stage_in(&[l], &[r], &beat, &mut vin);
+    /// The whole chain for a block (no plugin slots), in place: the four stages as the plugin
+    /// runs them. `beat` is the (optional) sidechain. At most [`BLOCK`] samples.
+    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32], beat: &[(f32, f32)]) {
+        let n = l.len();
+        let mut beat_m = [0.0; BLOCK];
+        for (m, b) in beat_m.iter_mut().zip(beat) {
+            let b = clean_beat(*b);
+            *m = 0.5 * (b.0 + b.1);
+        }
+        let beat = &beat_m[..n];
+        let (mut vin, mut voice) = ([0.0; BLOCK], [Voice::default(); BLOCK]);
+        self.stage_in(l, r, beat, &mut vin[..n]);
         let mut x = vin;
-        self.stage_mono(&mut x, &beat, &mut voice);
-        let (mut l, mut r) = ([0.0], [0.0]);
-        self.stage_space(&x, &voice, &mut l, &mut r);
-        self.stage_out(&mut l, &mut r, &vin, &beat);
+        self.stage_mono(&mut x[..n], beat, &mut voice[..n]);
+        self.stage_space(&x[..n], &voice[..n], l, r);
+        self.stage_out(l, r, &vin[..n], beat);
+    }
+
+    /// [`process_block`](Self::process_block) for a single sample: simple, but several times
+    /// slower per sample.
+    pub fn process(&mut self, l: f32, r: f32, beat: (f32, f32)) -> (f32, f32) {
+        let (mut l, mut r) = ([l], [r]);
+        self.process_block(&mut l, &mut r, &[beat]);
         (l[0], r[0])
     }
 
@@ -1220,6 +1231,44 @@ mod tests {
             peak = peak.max(removed[i].abs());
         }
         assert!(peak > 1e-3, "nothing removed: {peak}");
+    }
+
+    /// The chain gives the same bit for bit whatever pieces it is fed in, also while modules
+    /// switch on and off.
+    #[test]
+    fn block_lengths_do_not_change_the_sound() {
+        let (v, b) = material(48000.0, 2 * 48000);
+        let mut on = Settings::default();
+        for m in crate::model::Replaces::ALL.iter().filter(|m| **m != crate::model::Replaces::Nothing) {
+            on.set_module_enabled(*m, true);
+        }
+        (on.eq.analog_pct, on.tone.analog_pct) = (50.0, 50.0);
+        (on.smooth.enabled, on.stack.enabled, on.level.enabled) = (true, true, true);
+        (on.fx1.enabled, on.fx2.enabled, on.fx2.kind) = (true, true, FxType::Phaser);
+        let off = Settings::default();
+        let run = |lens: &[usize]| {
+            let mut dsp = VoxDsp::new(48000.0);
+            let (mut out, mut at, mut k) = (Vec::new(), 0, 0);
+            while at < v.len() {
+                if at % BLOCK == 0 {
+                    dsp.set(if (at / 24_000) % 2 == 0 { &on } else { &off }, 120.0);
+                }
+                let n = lens[k % lens.len()].min(BLOCK - at % BLOCK).min(v.len() - at);
+                k += 1;
+                let (mut l, mut r) = (v[at..at + n].to_vec(), v[at..at + n].to_vec());
+                let beat: Vec<_> = b[at..at + n].iter().map(|b| (*b, *b)).collect();
+                dsp.process_block(&mut l, &mut r, &beat);
+                out.extend(l.into_iter().zip(r));
+                at += n;
+            }
+            out
+        };
+        let single = run(&[1]);
+        assert!(single.iter().any(|o| o.0.abs() > 0.05));
+        for lens in [&[BLOCK][..], &[7, 1, 30, 64, 13]] {
+            let first = run(lens).iter().zip(&single).position(|(a, b)| a != b);
+            assert_eq!(first, None, "pieces of {lens:?} differ from single samples");
+        }
     }
 
     /// Tempo-synced effects sit on the song's grid in what the host plays: it takes the whole

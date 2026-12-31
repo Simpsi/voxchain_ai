@@ -4,7 +4,7 @@
 
 **Eine komplette Vocal-Chain in einem Plugin. Du sagst, wie es klingen soll, Claude stellt sie ein.**
 
-[![Version](https://img.shields.io/badge/Version-1.8.2-FF8A3D?style=flat-square&labelColor=2E1D66)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.8.3-FF8A3D?style=flat-square&labelColor=2E1D66)](CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/Simpsi/voxchain_ai/ci.yml?branch=main&style=flat-square&labelColor=2E1D66&label=Tests)](https://github.com/Simpsi/voxchain_ai/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-BCCAA2?style=flat-square&labelColor=2E1D66&logo=rust&logoColor=BCCAA2)
 ![Claude API](https://img.shields.io/badge/KI-Claude_API-BCCAA2?style=flat-square&labelColor=2E1D66)
@@ -12,7 +12,7 @@
 
 ![VoxChain AI mit laufendem Spektrum von Stimme und Beat](docs/screenshot.png)
 
-**[⬇ Download für Windows](release/VoxChain-AI-1.8.2-Windows.zip)** · [Anleitung](docs/ANLEITUNG.md) · [Entwicklung](docs/ENTWICKLUNG.md) · [Patchnotes](CHANGELOG.md)
+**[⬇ Download für Windows](release/VoxChain-AI-1.8.3-Windows.zip)** · [Anleitung](docs/ANLEITUNG.md) · [Entwicklung](docs/ENTWICKLUNG.md) · [Patchnotes](CHANGELOG.md)
 
 </div>
 
@@ -53,7 +53,7 @@ flowchart LR
 
 | Bereich | Umsetzung |
 |---|---|
-| **Echtzeit-Audio** | Rust, keine Speicher-Allokation im Audio-Thread, alle Module zusammen ca. 6 % eines CPU-Kerns ([Messung](docs/ENTWICKLUNG.md#performance)) |
+| **Echtzeit-Audio** | Rust, keine Speicher-Allokation im Audio-Thread, alle Module zusammen ca. 2,5 % eines CPU-Kerns ([Messung](docs/ENTWICKLUNG.md#performance)) |
 | **Autotune** | eigene Tonhöhen-Erkennung (YIN), Korrektur per Varispeed, Pitch und Formant per PSOLA |
 | **Oberfläche** | eigenes Design mit egui, skalierbar von 70 bis 150 % |
 | **VST3-Hosting** | lädt fremde Plugins direkt ins Rack |
@@ -107,7 +107,7 @@ Die Stimme läuft bis zum Mid-Slot mono, ab Stack, Double, Delay und Hall stereo
 
 > Voraussetzung: Windows 10/11 (64 Bit) und FL Studio 21 oder neuer.
 
-1. **[VoxChain-AI-1.8.2-Windows.zip](release/VoxChain-AI-1.8.2-Windows.zip)** herunterladen und entpacken.
+1. **[VoxChain-AI-1.8.3-Windows.zip](release/VoxChain-AI-1.8.3-Windows.zip)** herunterladen und entpacken.
    Blockiert Windows die Datei: Rechtsklick auf die ZIP → *Eigenschaften* → unten *Zulassen* → *OK*.
 2. Den Ordner **`VoxChain AI.vst3`** komplett nach `C:\Program Files\Common Files\VST3\` kopieren. Eine ältere Version einfach überschreiben, Projekte und Presets bleiben erhalten.
 3. In FL Studio: *Options* → *Manage plugins* → *Find installed plugins*.

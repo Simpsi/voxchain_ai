@@ -2,6 +2,37 @@
 
 Alle Änderungen an VoxChain AI, die neueste Version zuerst. Zurück zur [Übersicht](README.md).
 
+## 1.8.3 · 31.12.2026
+
+**Schneller**
+
+- VoxChain braucht nur noch **etwa halb so viel CPU**, der Hall rund ein Drittel. Am Klang ändert das nichts: Alt und Neu wurden Sample für Sample verglichen
+
+**Timing**
+
+- Effekte und *Throw*, die du für einzelne Wörter automatisierst, treffen mit Tune jetzt genau das Wort (vorher 46 ms zu früh)
+- Effekte im FL-Tempo bleiben auf dem Beat, auch mit einem Plugin im Post-Slot. Tempo-Plugins in Mid- und Post-Slots ebenso
+- Stutter wiederholt nach einem Sprung im Song keine alten Wörter mehr
+- Delay, Throw und Double starten sofort mit der eingestellten Zeit
+
+**Speichern und Laden**
+
+- FL fragt wieder nach dem Speichern, wenn du nur etwas an den Plugin-Slots geändert hast
+- Änderungen im Fenster eines umgangenen Plugins gehen nicht mehr verloren
+- Zwei Presets schnell hintereinander vermischen sich nicht mehr, lange Preset-Namen bleiben ganz
+
+**Oberfläche**
+
+- Alle Einstellungs-Fenster im selben Raster, Dropdowns einzeilig, Modulnamen gleich groß
+- Preset-Menü passt wieder ins Fenster, Hinweis im Prompt-Feld ist lesbar
+- **Esc** schließt das oberste Fenster, **Shift + Mausrad** stellt fein ein
+
+**Außerdem**
+
+- Eingefügte Claude-Antworten mit kleinen Formatfehlern werden gelesen, und *„12.000 Hz“* sind zwölftausend, nicht zwölf
+- Sendet ein Plugin davor kaputtes Audio, erholt sich VoxChain von selbst
+- Das Gate hält nach einem Stopp nicht mehr zu lange offen
+
 ## 1.8.2 · 30.12.2026
 
 - Behoben: Ohne Beat am Sidechain meldeten Tipps und Mikro-Profil fälschlich *„Beat läuft über die Vocal-Spur“*, und *Einmessen* blieb gesperrt

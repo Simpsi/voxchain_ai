@@ -90,6 +90,16 @@ struct Stats {
     allocs: usize,
 }
 
+/// The next block of voice (left, right) and beat.
+fn material(voice: &mut Voice, beat: &mut Beat) -> ([f32; BLOCK], [f32; BLOCK], [(f32, f32); BLOCK]) {
+    let x = std::array::from_fn(|_| voice.next());
+    let b = std::array::from_fn(|_| {
+        let b = beat.next();
+        (b, b)
+    });
+    (x, x, b)
+}
+
 fn run(sr: f32, s: &Settings, secs: f32, analysis: bool) -> Stats {
     let mut dsp = VoxDsp::new(sr);
     dsp.set(s, 140.0);
@@ -98,11 +108,8 @@ fn run(sr: f32, s: &Settings, secs: f32, analysis: bool) -> Stats {
     // warm-up (fills delay lines, settles smoothers and the tune switch)
     for _ in 0..(sr as usize / BLOCK) {
         dsp.set(s, 140.0);
-        for _ in 0..BLOCK {
-            let x = voice.next();
-            let b = beat.next();
-            dsp.process(x, x, (b, b));
-        }
+        let (mut l, mut r, b) = material(&mut voice, &mut beat);
+        dsp.process_block(&mut l, &mut r, &b);
     }
     if analysis {
         dsp.analysis_start(0.0, 0.0);
@@ -112,20 +119,17 @@ fn run(sr: f32, s: &Settings, secs: f32, analysis: bool) -> Stats {
     let mut acc = 0.0f32;
     ALLOCS.store(0, Ordering::Relaxed);
     TRACK.store(true, Ordering::Relaxed);
-    let t_all = Instant::now();
     for _ in 0..blocks {
+        // (the test signal is made outside of the measured time)
+        let (mut l, mut r, b) = material(&mut voice, &mut beat);
         let t0 = Instant::now();
         dsp.set(s, 140.0);
-        for _ in 0..BLOCK {
-            let x = voice.next();
-            let b = beat.next();
-            let (l, r) = dsp.process(x, x, (b, b));
-            acc += l + r;
-        }
+        dsp.process_block(&mut l, &mut r, &b);
         dsp.update_meters();
         times.push(t0.elapsed().as_nanos() as f64 / 1000.0);
+        acc += l[0] + r[BLOCK - 1];
     }
-    let total = t_all.elapsed().as_nanos() as f64;
+    let total = times.iter().sum::<f64>() * 1000.0;
     TRACK.store(false, Ordering::Relaxed);
     let allocs = ALLOCS.load(Ordering::Relaxed);
     std::hint::black_box(acc);
@@ -352,13 +356,10 @@ fn main() {
         dsp.analysis_start(0.0, 0.0);
         let mut worst_block = 0.0f64;
         for _ in 0..(5.0 * sr) as usize / BLOCK {
+            let (mut l, mut r, b) = material(&mut voice, &mut beat);
             let t0 = Instant::now();
             dsp.set(&s, 140.0);
-            for _ in 0..BLOCK {
-                let x = voice.next();
-                let b = beat.next();
-                dsp.process(x, x, (b, b));
-            }
+            dsp.process_block(&mut l, &mut r, &b);
             dsp.update_meters();
             dsp.analysis_tick();
             worst_block = worst_block.max(t0.elapsed().as_secs_f64() * 1e6);

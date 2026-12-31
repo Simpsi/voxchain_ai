@@ -21,15 +21,17 @@ Gemessen mit `cargo run --release --example perf` (48 kHz, 64-Sample-Blöcke, 2-
 
 | Messung | Ergebnis |
 |---|---|
-| Alle Module an (mit Analog, Humanize, Flex und zwei Effekten) | ≈ 1,3 µs pro Sample · **6,3 % eines CPU-Kerns** |
-| Alle Module an + laufende Analyse | ≈ 1,4 µs pro Sample · 6,6 % |
-| Ein Effekt | ≈ 0,03–0,12 µs pro Sample, je nach Art |
-| Teuerste Module | Hall ≈ 0,21 µs · Tune ≈ 0,11 µs (mit Pitch/Formant ≈ 0,30 µs) pro Sample |
-| Weitere Module | Stack mit 2 Stimmen ≈ 0,10 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · Smooth ≈ 0,06 µs · REC kostet so viel wie Tune |
-| Langsamster Block (99,9 %) | ≈ 90 µs (mit Analyse ≈ 175 µs) von 1333 µs Zeitbudget |
+| Alle Module an (mit Analog, Humanize, Flex und zwei Effekten) | ≈ 0,41 µs pro Sample · **2,0 % eines CPU-Kerns** |
+| Alle Module an + laufende Analyse | ≈ 0,49 µs pro Sample · 2,4 % |
+| Ein Effekt | ≈ 0,02–0,06 µs pro Sample, je nach Art |
+| Teuerste Module | Tune ≈ 0,08 µs (mit Pitch/Formant ≈ 0,14 µs) · Hall ≈ 0,07 µs pro Sample |
+| Weitere Module | Stack mit 2 Stimmen ≈ 0,05 µs (zusätzlich zu Tune) · Auto-Level, Fuzz, Bitcrush < 0,01 µs · Smooth ≈ 0,02 µs · REC etwas weniger als Tune |
+| Langsamster Block (99,9 %) | ≈ 50 µs (mit Analyse ≈ 130 µs) von 1333 µs Zeitbudget |
 | Speicher-Allokationen im Audio-Thread | **0**, auch am Ende einer Analyse |
 | Live-Spektrum | < 1 ns pro Sample im Audio-Thread · ≈ 20 µs pro Bild in der Oberfläche |
 | Oberfläche | ≈ 0,4–0,8 ms pro Bild · im Leerlauf ≈ 4 Bilder/s statt 30 |
+
+Das fertige Plugin, von außen über VST3 gemessen, braucht mit allen Modulen 2,3 % eines Kerns (1.8.2: 4,5 %). Die Chain rechnet in Blöcken bis 64 Samples; ein Test (`block_lengths_do_not_change_the_sound`) stellt sicher, dass die Blockgröße am Klang kein Bit ändert.
 
 Ausgeschaltete Module kosten praktisch nichts. Tune braucht ca. 46 ms Vorlauf, den FL beim Abspielen automatisch ausgleicht.
 
