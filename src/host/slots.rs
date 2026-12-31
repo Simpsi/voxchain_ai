@@ -387,7 +387,9 @@ impl HostSlots {
     }
 
     /// Runs every slot at `pos`, in slot order, in place. Bypassed slots delay by their latency.
+    /// `t.behind` is the latency in front of the first one.
     pub fn process(&self, pos: SlotPos, l: &mut [f32], r: &mut [f32], t: &Transport, offset: usize) {
+        let mut t = *t;
         for slot in &self.slots {
             if !slot.runs_at(pos) {
                 continue;
@@ -396,12 +398,13 @@ impl HostSlots {
             if let Some(mut g) = slot.proc.try_lock() {
                 if let Some(p) = g.as_mut() {
                     if bypass {
-                        p.process_bypassed(l, r, t, offset);
+                        p.process_bypassed(l, r, &t, offset);
                     } else {
-                        p.process(l, r, t, offset);
+                        p.process(l, r, &t, offset);
                     }
                 }
             }
+            t.behind += slot.latency.load(Ordering::Relaxed);
         }
     }
 

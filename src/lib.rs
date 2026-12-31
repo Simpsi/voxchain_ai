@@ -394,12 +394,16 @@ impl Plugin for VoxChain {
                 (Some(a), Some(b)) => Some((a, b)),
                 _ => None,
             },
+            behind: 0,
         };
         let sc = &mut *self.scratch;
         let scope_on = self.editor_state.is_open();
 
-        // what lies in front of the effects (limiter and Post slots come after them)
-        let fx_lag = dsp.latency_before_effects() + slots.latency_before(host::SlotPos::Post) as usize;
+        // what lies in front of the Mid slots, the effects and the Post slots: their audio is this
+        // much behind the host's position (the limiter comes after all of them)
+        let tune_lag = dsp.latency_before_effects() as u32;
+        let mid_t = host::Transport { behind: tune_lag + slots.latency_before(host::SlotPos::Mid), ..host_t };
+        let post_t = host::Transport { behind: tune_lag + slots.latency_before(host::SlotPos::Post), ..host_t };
         let mut start = 0;
         while start < n {
             let end = (start + BLOCK).min(n);
@@ -408,7 +412,7 @@ impl Plugin for VoxChain {
             dsp.set_song_pos(
                 host_t.pos_beats.filter(|_| host_t.playing).map(|b| b + start as f64 / host_t.sample_rate * tempo / 60.0),
                 tempo,
-                fx_lag,
+                post_t.behind as usize,
             );
             dsp.set_mic(&self.params.mic());
             dsp.set_throw_now(self.params.dly_throw_now.value());
@@ -445,7 +449,7 @@ impl Plugin for VoxChain {
                 sc.mono[k] = x;
                 sc.voice[k] = voice;
             }
-            run_mono_slots(&slots, host::SlotPos::Mid, sc, len, &host_t, start);
+            run_mono_slots(&slots, host::SlotPos::Mid, sc, len, &mid_t, start);
 
             // 3) stack, double, delay, reverb
             for k in 0..len {
@@ -454,7 +458,7 @@ impl Plugin for VoxChain {
                 sc.r[k] = r;
             }
             if slots.runs_at(host::SlotPos::Post) {
-                slots.process(host::SlotPos::Post, &mut sc.l[..len], &mut sc.r[..len], &host_t, start);
+                slots.process(host::SlotPos::Post, &mut sc.l[..len], &mut sc.r[..len], &post_t, start);
             }
 
             // 4) limiter, output
