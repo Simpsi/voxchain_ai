@@ -311,6 +311,8 @@ pub struct Doubler {
     sr: f32,
     line: DelayLine,
     valid: usize,
+    /// see `StereoDelay::was_reset`
+    was_reset: bool,
     voices: [MicroShift; 2],
     k: ShiftConst,
     lp1: f32,
@@ -341,6 +343,7 @@ impl Doubler {
             sr,
             line: DelayLine::new((sr * 0.12) as usize),
             valid: 0,
+            was_reset: false,
             voices: [
                 MicroShift { phase: 0.5, dir: 1.0, mul: 1.0, drift: Drift::new(0x0D0B_1E01, sr) },
                 MicroShift { phase: 0.3, dir: -1.0, mul: 1.37, drift: Drift::new(0x0D0B_1E02, sr) },
@@ -359,6 +362,7 @@ impl Doubler {
     /// Forgets the audio in the delay line (constant time, nothing is cleared).
     pub fn reset(&mut self) {
         self.valid = 0;
+        self.was_reset = true;
         self.lp1 = 0.0;
         self.lp2 = 0.0;
     }
@@ -368,6 +372,11 @@ impl Doubler {
         self.width.set_target(width.clamp(0.0, 1.0));
         self.base.set_target(delay_ms.clamp(3.0, 50.0) * 0.001 * self.sr);
         self.cents.set_target(detune_cents.clamp(0.0, 40.0));
+        if self.was_reset && self.valid == 0 {
+            // just switched on: gliding there would bend the pitch
+            self.base.snap(self.base.target());
+            self.cents.snap(self.cents.target());
+        }
     }
 
     /// False once it is switched off and faded out (then it can be skipped).
@@ -880,6 +889,9 @@ pub struct StereoDelay {
     r: DelayLine,
     /// samples written since the last reset (older content reads as silence)
     valid: usize,
+    /// false until the first reset: lines that never ran glide from their start values as they
+    /// always did, which keeps offline renders bit for bit the same
+    was_reset: bool,
     time: Smooth,
     feedback: Smooth,
     pingpong: bool,
@@ -926,6 +938,7 @@ impl StereoDelay {
             r: DelayLine::new(max),
             l,
             valid: 0,
+            was_reset: false,
             time,
             feedback,
             pingpong: true,
@@ -951,6 +964,7 @@ impl StereoDelay {
     /// Forgets the audio in the delay lines (constant time, nothing is cleared).
     pub fn reset(&mut self) {
         self.valid = 0;
+        self.was_reset = true;
         self.filt.reset();
         self.filt.snap();
         self.throw.reset();
@@ -968,6 +982,12 @@ impl StereoDelay {
             self.duck_in = -1.0;
         }
         self.filt.set(hpf, lpf);
+        if self.was_reset && self.valid == 0 {
+            // just switched on, nothing in the lines: no need to glide
+            self.time.snap(self.time.target());
+            self.filt.snap();
+            self.start_reverse();
+        }
     }
 
     /// Normal or reverse echoes (switching crossfades over ~40 ms). Reverse segments are as
@@ -1663,6 +1683,38 @@ impl Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The delay times used to glide from their last value after switching on, so what was sung
+    /// first came back at the wrong time and pitch.
+    #[test]
+    fn delays_start_at_the_set_time() {
+        let sr = 48000.0f32;
+        let peak = |y: &[f32]| y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0 as f32 / sr * 1000.0;
+        let impulse = |i: usize| if i == 0 { 1.0 } else { 0.0 };
+        // delay: ran with 1 s, switched off (the chain resets it then) and on again with 120 ms
+        let mut d = StereoDelay::new(sr);
+        d.set_params(1.0, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        for _ in 0..48000 {
+            d.process(0.0, 0.0);
+        }
+        d.reset();
+        d.set_params(0.12, 0.0, 1.0, false, 20.0, 20000.0, 0.0);
+        let y: Vec<f32> = (0..24000).map(|i| d.process(impulse(i), 0.0).0).collect();
+        assert!((peak(&y) - 120.0).abs() < 0.2, "echo after {} ms", peak(&y));
+        // the throw switch, first used on a short delay time
+        let mut t = ThrowSend::new(sr);
+        t.set(false, 0.12, 0.0, 1.0, false, 20.0, 20000.0, DelayMode::Normal);
+        t.set(true, 0.12, 0.0, 1.0, false, 20.0, 20000.0, DelayMode::Normal);
+        t.gate = 1.0;
+        let y: Vec<f32> = (0..9000).map(|i| t.process(impulse(i)).0).collect();
+        assert!((peak(&y) - 120.0).abs() < 0.2, "throw after {} ms", peak(&y));
+        // doubler
+        let mut d = Doubler::new(sr);
+        d.reset();
+        d.set_params(1.0, 1.0, 40.0, 0.0);
+        let y: Vec<f32> = (0..9600).map(|i| d.process(impulse(i))).enumerate().map(|(i, o)| if i == 0 { 0.0 } else { o.0 }).collect();
+        assert!((peak(&y) - 40.0).abs() < 3.0, "double after {} ms", peak(&y));
+    }
 
     #[test]
     fn hadamard_is_orthonormal() {
