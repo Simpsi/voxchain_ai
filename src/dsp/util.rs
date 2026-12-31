@@ -71,6 +71,15 @@ impl Smooth {
         self.value == self.target
     }
 
+    /// The next `out.len()` values.
+    pub fn fill(&mut self, out: &mut [f32]) {
+        if self.is_settled() {
+            out.fill(self.value);
+        } else {
+            out.iter_mut().for_each(|v| *v = self.next());
+        }
+    }
+
     /// Multiplies a block with the smoothed value.
     pub fn apply(&mut self, x: &mut [f32]) {
         if self.is_settled() {
@@ -121,6 +130,24 @@ impl DelayLine {
         self.buf[self.pos] = x;
     }
 
+    /// Writes a block (at most the length of the buffer).
+    pub fn write_block(&mut self, x: &[f32]) {
+        let at = (self.pos + 1) & self.mask;
+        let (a, b) = x.split_at(x.len().min(self.buf.len() - at));
+        self.buf[at..at + a.len()].copy_from_slice(a);
+        self.buf[..b.len()].copy_from_slice(b);
+        self.pos = (self.pos + x.len()) & self.mask;
+    }
+
+    /// Reads a stretch of the past, oldest first; its last sample has the delay `d`.
+    pub fn read_block(&self, d: usize, out: &mut [f32]) {
+        let at = (self.pos + 1).wrapping_sub(d + out.len()) & self.mask;
+        let n = out.len().min(self.buf.len() - at);
+        let (a, b) = out.split_at_mut(n);
+        a.copy_from_slice(&self.buf[at..at + a.len()]);
+        b.copy_from_slice(&self.buf[..b.len()]);
+    }
+
     /// Integer delay read: `d = 0` returns the most recently written sample.
     #[inline]
     pub fn read_int(&self, d: usize) -> f32 {
@@ -148,12 +175,17 @@ impl DelayLine {
         let x0 = self.read_int(i);
         let x1 = self.read_int(i + 1);
         let x2 = self.read_int(i + 2);
-        let c0 = x0;
-        let c1 = 0.5 * (x1 - xm1);
-        let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-        let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-        ((c3 * f + c2) * f + c1) * f + c0
+        cubic(xm1, x0, x1, x2, f)
     }
+}
+
+/// Cubic (Hermite) interpolation between `x0` and `x1`.
+#[inline(always)]
+pub fn cubic(xm1: f32, x0: f32, x1: f32, x2: f32, f: f32) -> f32 {
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * f + c2) * f + c1) * f + x0
 }
 
 /// Peak envelope follower with separate attack and release (linear domain).
