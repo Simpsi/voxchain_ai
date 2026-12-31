@@ -792,8 +792,10 @@ pub fn led_text_pill(painter: &Painter, rect: Rect, on: bool, base: Color32, hov
     let lr = (rect.height() * 0.2).max(2.5);
     let c = pos2(rect.left() + r, rect.center().y);
     led(painter, c, lr, on);
-    let tx = (c.x + lr + rect.right() - r * 0.6) * 0.5;
-    painter.text(pos2(tx, rect.center().y), Align2::CENTER_CENTER, text, bold(11.0), if on { TEXT } else { TEXT_FAINT });
+    // centred between the LED (with its glow) and the right end
+    let (x0, x1) = (c.x + lr * 1.8, rect.right() - r * 0.6);
+    let font = fit_font(painter, text, bold(11.0), x1 - x0);
+    painter.text(pos2((x0 + x1) * 0.5, rect.center().y), Align2::CENTER_CENTER, text, font, if on { TEXT } else { TEXT_FAINT });
     if hover {
         painter.rect_stroke(rect, cr(r), Stroke::new(1.0, with_alpha(Color32::WHITE, 0.30)), StrokeKind::Inside);
     }

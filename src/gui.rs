@@ -238,6 +238,22 @@ enum Module {
 }
 
 impl Module {
+    const ALL: [Module; 13] = [
+        Module::Gate,
+        Module::Tune,
+        Module::Eq,
+        Module::DeEss,
+        Module::Fet,
+        Module::Opto,
+        Module::Sat,
+        Module::Tone,
+        Module::Double,
+        Module::Fx,
+        Module::Delay,
+        Module::Hall,
+        Module::Limiter,
+    ];
+
     /// Name on the module (short).
     fn name(self) -> &'static str {
         match self {
@@ -1933,7 +1949,7 @@ impl VoxGui {
 
     // ----------------------------------------------------------------------------------- rack
 
-    /// The twelve modules in signal order, with the insert points for own plugins.
+    /// The thirteen modules in signal order, with the insert points for own plugins.
     fn rack(&mut self, ui: &mut Ui, setter: &ParamSetter, r: Rect) {
         let screen = ui.ctx().content_rect();
         well(ui.painter(), screen, r, 18.0);
@@ -1949,15 +1965,14 @@ impl VoxGui {
             }
         };
         inserts(&mut items, SlotPos::Pre);
-        for m in [Module::Gate, Module::Tune, Module::Eq, Module::DeEss, Module::Fet, Module::Opto, Module::Sat, Module::Tone] {
+        for m in Module::ALL {
+            match m {
+                Module::Double => inserts(&mut items, SlotPos::Mid),
+                Module::Limiter => inserts(&mut items, SlotPos::Post),
+                _ => {}
+            }
             items.push(RackItem::Module(m));
         }
-        inserts(&mut items, SlotPos::Mid);
-        for m in [Module::Double, Module::Fx, Module::Delay, Module::Hall] {
-            items.push(RackItem::Module(m));
-        }
-        inserts(&mut items, SlotPos::Post);
-        items.push(RackItem::Module(Module::Limiter));
 
         let inner = r.shrink(8.0);
         let gap = 5.0;
@@ -1967,7 +1982,10 @@ impl VoxGui {
             RackItem::Module(_) => 0.0,
         };
         let fixed: f32 = items.iter().map(fixed_w).sum();
-        let mw = ((inner.width() - fixed - gap * (items.len() as f32 - 1.0)) / 13.0).floor();
+        let mw = (inner.width() - fixed - gap * (items.len() as f32 - 1.0)) / Module::ALL.len() as f32;
+        // all names in the size at which the longest one fits
+        let painter = ui.painter();
+        let name_size = Module::ALL.iter().map(|m| fit_size(painter, m.name(), bold(13.0), mw - 6.0, 13.0, 9.0)).fold(13.0, f32::min);
         let free = slots.first_free();
         let mut action: Option<SlotAction> = None;
         let mut x = inner.left();
@@ -1976,11 +1994,12 @@ impl VoxGui {
                 RackItem::Module(_) => mw,
                 other => fixed_w(other),
             };
-            let cell = Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height()));
+            // edges on whole pixels; the row ends exactly at the right edge
+            let cell = Rect::from_x_y_ranges(x.round()..=(x + w).round(), inner.y_range());
             match *it {
                 RackItem::Insert(pos) => self.insert_point(ui, cell, pos, free, &mut action),
                 RackItem::Plugin(i) => plugin_strip(ui, cell, i, &views[i], &mut action),
-                RackItem::Module(m) => self.module_strip(ui, setter, cell, m),
+                RackItem::Module(m) => self.module_strip(ui, setter, cell, m, name_size),
             }
             x += w + gap;
         }
@@ -1990,7 +2009,7 @@ impl VoxGui {
     }
 
     /// One module: name (click = all settings), optional LCD tag, three knobs, meter, power LED.
-    fn module_strip(&mut self, ui: &mut Ui, setter: &ParamSetter, r: Rect, m: Module) {
+    fn module_strip(&mut self, ui: &mut Ui, setter: &ParamSetter, r: Rect, m: Module, name_size: f32) {
         let screen = ui.ctx().content_rect();
         let base = well_color(screen, r.center());
         let face = over(base, Color32::WHITE, 0.09);
@@ -2015,7 +2034,7 @@ impl VoxGui {
         } else {
             TEXT_FAINT
         };
-        painter.text(pos2(r.center().x, r.top() + 18.0), Align2::CENTER_CENTER, m.name(), fit_font(&painter, m.name(), bold(13.0), r.width() - 8.0), name_col);
+        painter.text(pos2(r.center().x, r.top() + 18.0), Align2::CENTER_CENTER, m.name(), bold(name_size), name_col);
         if let Some(tag) = self.module_tag(m) {
             let size = fit_size(&painter, &tag, lcd_font(16.0), r.width() - 16.0, 16.0, 11.0);
             lcd_tag(&painter, pos2(r.center().x, r.top() + 38.0), &tag, size);
@@ -2029,7 +2048,7 @@ impl VoxGui {
             _ => None,
         };
         if let Some((param, label, tip)) = extra {
-            let sr = Rect::from_center_size(pos2(r.center().x, r.top() + 38.0), vec2((r.width() - 12.0).min(66.0), 17.0));
+            let sr = Rect::from_center_size(pos2(r.center().x, r.top() + 38.0), vec2((r.width() - 6.0).min(66.0), 17.0));
             let on = param.value();
             let resp = ui
                 .interact(sr, ui.scope_id().with(label), Sense::click())
@@ -2341,7 +2360,7 @@ impl VoxGui {
         }
         let no_beat = probe == nice_plug::SIDECHAIN_NOT_PASSED || probe == 0 || self.beat_silent_since.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
         if no_beat {
-            let rr = Rect::from_center_size(pos2(mr.center().x - 1.0, mr.bottom() + 31.0), vec2(40.0, 16.0));
+            let rr = Rect::from_center_size(pos2(mr.center().x - 5.0, mr.bottom() + 31.0), vec2(40.0, 16.0));
             let resp = ui.interact(rr, ui.scope_id().with("beat_check"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let resp = resp.on_hover_ui(|ui| {
                 ui.label(sidechain_tip(probe, v_beat));
