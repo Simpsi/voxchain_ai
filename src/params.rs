@@ -4,7 +4,7 @@ use crate::dsp::analyzer::AnalysisResult;
 use crate::mic::{MicCurve, LIMITS, NO_GATE};
 use crate::model::{ranges::*, AnalogType, DelayMode, DelaySync, FxRate, FxType, Key, SatType, Scale, Settings, Slope, R};
 use nice_plug::prelude::*;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -158,6 +158,9 @@ pub struct VoxParams {
 
     #[persist = "ai-state"]
     pub ai: Arc<RwLock<AiPersist>>,
+
+    /// what `apply()` sent last (not saved)
+    sent: Mutex<Option<Settings>>,
 
     #[id = "in_gain"]
     pub in_gain: FloatParam,
@@ -517,6 +520,7 @@ impl VoxParams {
         Self {
             slots: crate::host::SlotsPersist::default(),
             ai: Arc::new(RwLock::new(AiPersist::default())),
+            sent: Mutex::new(None),
             in_gain: p_db("Input Gain", IN_GAIN),
             out_gain: p_db("Output Gain", OUT_GAIN),
 
@@ -701,8 +705,12 @@ macro_rules! param_map {
 
             pub fn apply(&self, setter: &ParamSetter, s: &Settings) {
                 let s = s.sanitized();
+                // the host brings changes with its next audio block, much later while VoxChain is
+                // switched off in the mixer: what is still on its way has to be replaced too
+                let sent = self.sent.lock().replace(s);
                 $(
-                    if changes(&self.$field, s.$($path).+) {
+                    let on_its_way = sent.is_some_and(|o| o.$($path).+ != s.$($path).+ && changes(&self.$field, o.$($path).+));
+                    if on_its_way || changes(&self.$field, s.$($path).+) {
                         setter.begin_set_parameter(&self.$field);
                         setter.set_parameter(&self.$field, s.$($path).+);
                         setter.end_set_parameter(&self.$field);
@@ -879,6 +887,9 @@ param_map! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nice_plug::context::gui::GuiContextInner;
+    use nice_plug::context::PluginApi;
+    use nice_plug::params::internals::ParamPtr;
 
     #[test]
     fn mic_profile_starts_a_new_instance_but_stays_out_of_the_settings() {
@@ -910,6 +921,62 @@ mod tests {
         s.output_gain_db += 0.01;
         assert!(p.changed_by(&s).is_empty());
         assert!(p.tune_on.flags().contains(ParamFlags::NON_AUTOMATABLE));
+    }
+
+    /// A host that hands parameter changes back later, with its next audio block.
+    #[derive(Default)]
+    struct SlowHost(Mutex<Vec<(ParamPtr, f32)>>);
+
+    impl GuiContextInner for SlowHost {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Vst3
+        }
+        unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
+        unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+            self.0.lock().push((param, normalized));
+        }
+        unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
+        fn get_state(&self) -> PluginState {
+            unimplemented!()
+        }
+        fn set_state(&self, _: PluginState) {}
+        fn request_restart(&self) {}
+    }
+
+    impl SlowHost {
+        /// The audio block; returns how many changes it brought.
+        fn block(&self) -> usize {
+            let edits = std::mem::take(&mut *self.0.lock());
+            for (p, v) in &edits {
+                // SAFETY: the test keeps the parameters alive
+                unsafe { p._internal_set_normalized_value(*v) };
+            }
+            edits.len()
+        }
+    }
+
+    #[test]
+    fn a_second_preset_replaces_one_that_is_still_on_its_way() {
+        // VoxChain is switched off in the mixer: FL keeps the changes until it runs again
+        let (p, host) = (VoxParams::default(), SlowHost::default());
+        let setter = ParamSetter::new(&host);
+        let mut a = Settings::default();
+        a.reverb.enabled = true;
+        a.reverb.mix_pct = 40.0;
+        a.saturation.mode = crate::model::SatType::Fuzz;
+        let mut b = Settings::default();
+        b.reverb.mix_pct = 25.0;
+        b.delay.enabled = true;
+        p.apply(&setter, &a);
+        p.apply(&setter, &b);
+        host.block();
+        assert!(p.changed_by(&b).is_empty(), "left over from the first preset: {:?}", p.changed_by(&b));
+        // nothing on its way: only what changes is sent (every change is an undo step in FL)
+        p.apply(&setter, &b);
+        assert_eq!(host.block(), 0);
+        b.delay.mix_pct = 50.0;
+        p.apply(&setter, &b);
+        assert_eq!(host.block(), 1);
     }
 
     #[test]
