@@ -100,7 +100,7 @@ src/
 ├── theme.rs           „Clear Grape“-Design: Gehäuse, Displays, Tasten, Knöpfe, Meter
 ├── check.rs           Tipps ohne KI
 ├── mic.rs             Mikro-Profil
-├── ai.rs              Claude: API- und Abo-Modus, Prompts, Antworten einlesen
+├── ai/                Claude: Anfrage und Antwort (API), Einlesen aus der Claude-App, Prompts, Konfiguration
 ├── model.rs           alle Einstellungen und Wertebereiche
 ├── params.rs          automatisierbare Parameter, Projekt-Speicher, A/B
 ├── presets.rs         Werks- und Artist-Presets
