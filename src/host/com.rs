@@ -131,6 +131,11 @@ impl EditQueue {
         }
     }
 
+    /// Audio thread: whether edits are waiting. Never blocks (false while the plugin adds one).
+    pub fn waiting(&self) -> bool {
+        self.edits.try_lock().is_some_and(|q| !q.is_empty())
+    }
+
     pub fn len(&self) -> usize {
         self.edits.lock().len()
     }

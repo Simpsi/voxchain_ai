@@ -396,7 +396,7 @@ impl HostSlots {
             if let Some(mut g) = slot.proc.try_lock() {
                 if let Some(p) = g.as_mut() {
                     if bypass {
-                        p.process_bypassed(l, r);
+                        p.process_bypassed(l, r, t, offset);
                     } else {
                         p.process(l, r, t, offset);
                     }
@@ -1191,6 +1191,52 @@ mod tests {
         assert!(!slots.view(0).used && !slots.pending());
         slots.configure(48000.0);
         assert!(slots.exclusive().is_some());
+    }
+
+    #[test]
+    fn knobs_turned_while_bypassed_reach_the_plugin() {
+        // needs a built VoxChain bundle, like tests/hosting.rs
+        let Some(path) = std::env::var_os("VOXCHAIN_TEST_VST3").map(PathBuf::from) else {
+            eprintln!("VOXCHAIN_TEST_VST3 not set, skipping");
+            return;
+        };
+        use vst3::Steinberg::Vst::IEditControllerTrait;
+        let gain = |inst: &Instance, set: Option<f64>| {
+            let c = inst.controller.as_ref().unwrap();
+            let id = (0..unsafe { c.getParameterCount() })
+                .find_map(|i| unsafe {
+                    let mut info = std::mem::zeroed::<vst3::Steinberg::Vst::ParameterInfo>();
+                    c.getParameterInfo(i, &mut info);
+                    (crate::host::com::read_wstr(&info.title) == "Output Gain").then_some(info.id)
+                })
+                .expect("Output Gain");
+            if let Some(v) = set {
+                inst.edits.push(id, v);
+            }
+            unsafe { c.getParamNormalized(id) }
+        };
+        let slots = HostSlots::new_shared();
+        slots.configure(48000.0);
+        slots.load(0, &path, None, SlotPos::Post).expect("load");
+        slots.set_bypass(0, true);
+        let inst = slots.slots[0].inst.lock().clone().unwrap();
+        let t = Transport { sample_rate: 48000.0, tempo: 120.0, ..Default::default() };
+        let run = |x: f32| {
+            let (mut l, mut r) = ([x; 64], [x; 64]);
+            slots.process(SlotPos::Post, &mut l, &mut r, &t, 0);
+            l
+        };
+        let lat = slots.latency() as usize;
+        for _ in 0..(lat / 64 + 2) {
+            run(0.25);
+        }
+        gain(&inst, Some(0.1));
+        // the bypassed slot stays a plain delay while the plugin takes the change
+        assert!(run(0.25).iter().all(|v| *v == 0.25));
+        let saved = slots.snapshot();
+        let again = Instance::create(&path, unhex(&saved[0].cid), None).expect("create");
+        again.set_state(&unb64(&saved[0].comp_state), &unb64(&saved[0].ctrl_state));
+        assert!((gain(&again, None) - 0.1).abs() < 0.01, "saved {}", gain(&again, None));
     }
 
     #[test]

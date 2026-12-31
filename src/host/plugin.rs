@@ -532,7 +532,12 @@ impl Processor {
     }
 
     /// Bypassed slot: the input comes out delayed by the plugin's latency.
-    pub fn process_bypassed(&mut self, l: &mut [f32], r: &mut [f32]) {
+    pub fn process_bypassed(&mut self, l: &mut [f32], r: &mut [f32], t: &Transport, offset: usize) {
+        // knobs turned in the plugin's window reach it only through a process call; without one
+        // they would be missing in a project saved now (what comes out is thrown away)
+        if self.inst.edits.waiting() {
+            self.call_plugin(l, r, t, offset);
+        }
         self.poll_plugin();
         self.was_bypassed = true;
         let n = l.len().min(r.len());
@@ -588,6 +593,31 @@ impl Processor {
             self.dry[(self.dry_pos + k) % cap] = [l[k], r[k]];
         }
         self.dry_pos = (self.dry_pos + n) % cap;
+        let ok = self.call_plugin(l, r, t, offset);
+
+        self.poll_plugin();
+        if !ok {
+            return; // keep the dry signal
+        }
+        let main_out = self.inst.out_buses.first().copied().unwrap_or(0);
+        let (a, b) = if main_out >= 2 { (0, 1) } else { (0, 0) };
+        if main_out >= 1 {
+            // a misbehaving plugin must not poison VoxChain's filters with NaN/Inf
+            let clean = |v: f32| if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 };
+            for k in 0..n {
+                l[k] = clean(self.out_bufs[0][a][k]);
+                r[k] = clean(self.out_bufs[0][b][k]);
+            }
+        }
+    }
+
+    /// One process call with `l`/`r` as the main input and the waiting edits; the result is in
+    /// `out_bufs`. False if the plugin is not active or refused.
+    fn call_plugin(&mut self, l: &[f32], r: &[f32], t: &Transport, offset: usize) -> bool {
+        let n = l.len().min(r.len()).min(self.max);
+        if n == 0 || !self.inst.is_active() {
+            return false;
+        }
         let main_in = self.inst.in_buses.first().copied().unwrap_or(0);
         if main_in == 1 {
             for i in 0..n {
@@ -645,21 +675,6 @@ impl Processor {
             outputEvents: ptr::null_mut(),
             processContext: &mut ctx,
         };
-        let ok = unsafe { self.inst.processor.process(&mut data) } == kResultOk;
-
-        self.poll_plugin();
-        if !ok {
-            return; // keep the dry signal
-        }
-        let main_out = self.inst.out_buses.first().copied().unwrap_or(0);
-        let (a, b) = if main_out >= 2 { (0, 1) } else { (0, 0) };
-        if main_out >= 1 {
-            // a misbehaving plugin must not poison VoxChain's filters with NaN/Inf
-            let clean = |v: f32| if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 };
-            for k in 0..n {
-                l[k] = clean(self.out_bufs[0][a][k]);
-                r[k] = clean(self.out_bufs[0][b][k]);
-            }
-        }
+        unsafe { self.inst.processor.process(&mut data) == kResultOk }
     }
 }
