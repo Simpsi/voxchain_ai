@@ -686,7 +686,7 @@ pub fn knob_with<P: Param>(
         }
         Some(n) if n > 0 && resp.hovered() => {
             // wheel: one step per notch, collected so touchpads don't race through the list
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let (scroll, _) = wheel(ui);
             if scroll.abs() > 0.1 {
                 let key = id.with("wheel");
                 let acc = ui.data(|m| m.get_temp::<f32>(key)).unwrap_or(0.0) + scroll;
@@ -710,10 +710,10 @@ pub fn knob_with<P: Param>(
             setter.end_set_parameter(p);
         }
         None if resp.hovered() => {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let (scroll, fine) = wheel(ui);
             if scroll.abs() > 0.1 {
                 setter.begin_set_parameter(p);
-                setter.set_parameter_normalized(p, (norm + scroll * 0.0015).clamp(0.0, 1.0));
+                setter.set_parameter_normalized(p, (norm + scroll * if fine { 0.0003 } else { 0.0015 }).clamp(0.0, 1.0));
                 setter.end_set_parameter(p);
             }
         }
@@ -748,6 +748,19 @@ pub fn knob_with<P: Param>(
         }
     }
     resp
+}
+
+/// Wheel movement over a knob, and whether Shift makes it fine (egui turns the wheel sideways
+/// while Shift is held).
+fn wheel(ui: &Ui) -> (f32, bool) {
+    ui.input(|i| {
+        let d = i.smooth_scroll_delta;
+        if i.modifiers.shift {
+            (d.x + d.y, true)
+        } else {
+            (d.y, false)
+        }
+    })
 }
 
 /// German decimal comma: "5.0 ms" -> "5,0 ms" (only points between two digits).

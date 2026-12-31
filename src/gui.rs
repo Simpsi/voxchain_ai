@@ -604,6 +604,8 @@ struct SaveDialog {
     with_slots: bool,
     /// whether a preset of that name exists (name, answer), so the disk is asked once per name
     exists: Option<(String, bool)>,
+    /// just opened: the name gets the keyboard, all of it selected
+    fresh: bool,
 }
 
 /// A change of the configuration, applied on top of the file's current content.
@@ -799,7 +801,7 @@ impl VoxGui {
     /// Subscription mode, step 2: apply the chain Claude answered with.
     fn paste_chain(&mut self, setter: &ParamSetter) {
         let Some(text) = self.clipboard_text() else {
-            self.set_status("Zwischenablage ist leer.", StatusKind::Err);
+            self.set_status(CLIPBOARD_EMPTY, StatusKind::Err);
             return;
         };
         match parse_pasted(&text, &self.current_spec()) {
@@ -885,6 +887,24 @@ impl VoxGui {
         self.show_plugins = false;
         self.clear_armed = false;
         self.save_dialog = None;
+    }
+
+    /// One of VoxChain's own windows is open.
+    fn window_open(&self) -> bool {
+        self.status_open || self.show_help || self.show_settings || self.show_plugins || self.save_dialog.is_some() || self.panel.is_some() || self.show_info
+    }
+
+    /// Esc: closes the message, else a window in the middle, else the panel, else the chain info.
+    fn close_top_window(&mut self) {
+        if self.status_open {
+            self.status_open = false;
+        } else if self.show_help || self.show_settings || self.show_plugins || self.save_dialog.is_some() {
+            self.close_center_windows();
+        } else if self.panel.is_some() {
+            self.panel = None;
+        } else {
+            self.show_info = false;
+        }
     }
 
     fn open_settings(&mut self) {
@@ -1428,6 +1448,12 @@ impl VoxGui {
             self.tick_seen = (ticks, Instant::now());
         }
 
+        // an open menu closes itself with Esc, the topmost window comes after it. While a knob is
+        // dragged Esc only ends the drag (closing its window would leave FL waiting for the end)
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) && !i.pointer.any_down()) && !egui::Popup::is_any_open(&ctx) {
+            self.close_top_window();
+        }
+
         let setter = gui_ctx.param_setter();
         self.poll_slots();
         self.poll_job(&setter);
@@ -1485,8 +1511,14 @@ impl VoxGui {
         }
 
         // let FL Studio keep its shortcuts (Space!) unless the user is typing in a text field
-        let typing = ctx.text_edit_focused();
-        frame.set_key_capture(if typing { KeyCapture::CaptureAll } else { KeyCapture::IgnoreAll });
+        frame.set_key_capture(if ctx.text_edit_focused() {
+            KeyCapture::CaptureAll
+        } else if self.window_open() || egui::Popup::is_any_open(&ctx) {
+            // Esc closes the window or menu; in FL it would close the whole plugin window
+            KeyCapture::CaptureKeys("Escape".parse().into_iter().collect())
+        } else {
+            KeyCapture::IgnoreAll
+        });
     }
 
     /// An analysis is running or about to start.
@@ -1789,11 +1821,14 @@ impl VoxGui {
                         .on_hover_text("Text aus der Zwischenablage in die Zeile einfügen")
                         .clicked()
                     {
-                        if let Some(t) = self.clipboard_text() {
-                            if !self.prompt.is_empty() && !self.prompt.ends_with(' ') {
-                                self.prompt.push(' ');
+                        match self.clipboard_text().filter(|t| !t.trim().is_empty()) {
+                            Some(t) => {
+                                if !self.prompt.is_empty() && !self.prompt.ends_with(' ') {
+                                    self.prompt.push(' ');
+                                }
+                                self.prompt.push_str(t.trim());
                             }
-                            self.prompt.push_str(t.trim());
+                            None => self.set_status(CLIPBOARD_EMPTY, StatusKind::Err),
                         }
                     }
                     if button_sized(ui, "Chain bauen", Btn::Primary, !running && !self.prompt.trim().is_empty(), 0.0, 39.0).clicked() {
@@ -3192,7 +3227,7 @@ impl VoxGui {
         let base = name.split(" · ").next().unwrap_or("").trim().to_string();
         let with_slots = !self.params.slots.0.loaded_names().is_empty();
         self.close_center_windows();
-        self.save_dialog = Some(SaveDialog { name: if base.is_empty() { "Mein Preset".into() } else { base }, with_slots, exists: None });
+        self.save_dialog = Some(SaveDialog { name: if base.is_empty() { "Mein Preset".into() } else { base }, with_slots, exists: None, fresh: true });
     }
 
     fn save_window(&mut self, ctx: &egui::Context) {
@@ -3212,12 +3247,17 @@ impl VoxGui {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(230.0).hint_text("Name"));
+                    if std::mem::take(&mut d.fresh) {
+                        r.request_focus();
+                        select_all(ctx, r.id, d.name.chars().count());
+                    }
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         save = true;
                     }
                     if button(ui, "Einfügen", Btn::Chip, true, 0.0).on_hover_text("Name aus der Zwischenablage").clicked() {
-                        if let Some(t) = self.clipboard_text() {
-                            d.name = t.lines().next().unwrap_or("").trim().chars().take(60).collect();
+                        match self.clipboard_text().as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())) {
+                            Some(l) => d.name = l.chars().take(60).collect(),
+                            None => self.set_status(CLIPBOARD_EMPTY, StatusKind::Err),
                         }
                     }
                 });
@@ -3317,8 +3357,9 @@ impl VoxGui {
                     }
                 });
                 row(ui, ROW_H, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("oder hier eintippen").desired_width(290.0));
-                    if ui.button("Übernehmen").clicked() {
+                    let field = ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("oder hier eintippen").desired_width(290.0));
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Übernehmen").clicked() || enter {
                         let key = self.key_input.trim().to_string();
                         if key.len() > 20 {
                             edits.push(Box::new(move |c: &mut Config| {
@@ -3448,6 +3489,8 @@ impl VoxGui {
     }
 }
 
+const CLIPBOARD_EMPTY: &str = "Zwischenablage ist leer.";
+
 /// One label for the same option in the settings and the plugin list.
 const USE_MY_PLUGINS: &str = "In KI-Chains verwenden";
 
@@ -3515,6 +3558,14 @@ fn tame_focus(ctx: &egui::Context, has_keyboard: bool) {
     if (lost && !just_clicked) || !ctx.text_edit_focused() {
         ctx.memory_mut(|m| m.surrender_focus(id));
     }
+}
+
+/// Selects the `n` characters of a text field.
+fn select_all(ctx: &egui::Context, id: egui::Id, n: usize) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
+    state.store(ctx, id);
 }
 
 /// A small spinning arc. egui's spinner asks for a repaint every frame; this one ~12 times a second.
