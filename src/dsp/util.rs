@@ -115,6 +115,9 @@ pub struct DelayLine {
 }
 
 impl DelayLine {
+    /// Longest block for the block functions.
+    const MAX_BLOCK: usize = 64;
+
     /// Allocates a power-of-two buffer that can hold at least `max_len` samples of delay.
     pub fn new(max_len: usize) -> Self {
         let size = (max_len + 4).next_power_of_two().max(8);
@@ -148,13 +151,53 @@ impl DelayLine {
         self.pos = (self.pos + x.len()) & self.mask;
     }
 
-    /// Reads a stretch of the past, oldest first; its last sample has the delay `d`.
-    pub fn read_block(&self, d: usize, out: &mut [f32]) {
+    /// Reads a stretch of the past, oldest first; its last sample has the delay `d`. Everything
+    /// older than the last `valid` samples counts as silence.
+    pub fn read_block(&self, d: usize, valid: usize, out: &mut [f32]) {
         let at = (self.pos + 1).wrapping_sub(d + out.len()) & self.mask;
         let n = out.len().min(self.buf.len() - at);
         let (a, b) = out.split_at_mut(n);
         a.copy_from_slice(&self.buf[at..at + a.len()]);
         b.copy_from_slice(&self.buf[..b.len()]);
+        let silent = (d + out.len()).saturating_sub(valid).min(out.len());
+        out[..silent].fill(0.0);
+    }
+
+    /// Linear-interpolated reads for consecutive samples, all with the delay `d`. `back` is the age
+    /// of the sample the first delay counts from: `n - 1` for a block that is in the line already,
+    /// 0 if the block is still to be written and its reads come before that.
+    pub fn linear_block(&self, d: f32, back: isize, valid: usize, out: &mut [f32]) {
+        let d = d.max(0.0);
+        let i = d as usize;
+        let f = d - i as f32;
+        let mut w = [0.0; Self::MAX_BLOCK + 1];
+        let w = &mut w[..=out.len()];
+        self.read_block((i as isize + back + 1) as usize - out.len(), valid, w);
+        out.iter_mut().zip(w.windows(2)).for_each(|(y, w)| *y = w[1] + (w[0] - w[1]) * f);
+    }
+
+    /// Cubic reads for consecutive samples with a delay for each; `back` as in `linear_block`.
+    /// While the whole part of the delay stays the same (slow modulation) this is one straight run
+    /// through the line.
+    pub fn cubic_block(&self, d: &[f32], back: isize, valid: usize, out: &mut [f32]) {
+        let mut w = [0.0; Self::MAX_BLOCK + 3];
+        let mut at = 0;
+        while at < d.len() {
+            let i = d[at].max(1.0) as usize;
+            let here = |d: f32| d.max(1.0) >= i as f32 && d.max(1.0) < (i + 1) as f32;
+            let rest = &d[at..];
+            let n = if rest.iter().fold(true, |all, &d| all & here(d)) {
+                rest.len()
+            } else {
+                rest.iter().take_while(|d| here(**d)).count().max(1)
+            };
+            let w = &mut w[..n + 3];
+            self.read_block((i as isize + back) as usize - at - n, valid, w);
+            for ((y, &d), w) in out[at..at + n].iter_mut().zip(rest).zip(w.windows(4)) {
+                *y = cubic(w[3], w[2], w[1], w[0], d.max(1.0) - i as f32);
+            }
+            at += n;
+        }
     }
 
     /// Integer delay read: `d = 0` returns the most recently written sample.
@@ -180,11 +223,23 @@ impl DelayLine {
         let d = d.max(1.0);
         let i = d as usize;
         let f = d - i as f32;
-        let xm1 = self.read_int(i - 1);
-        let x0 = self.read_int(i);
-        let x1 = self.read_int(i + 1);
-        let x2 = self.read_int(i + 2);
+        let at = self.pos.wrapping_sub(i + 2) & self.mask;
+        let [x2, x1, x0, xm1] = match self.buf[at..].first_chunk::<4>() {
+            Some(w) => *w,
+            None => [i + 2, i + 1, i, i - 1].map(|d| self.read_int(d)),
+        };
         cubic(xm1, x0, x1, x2, f)
+    }
+}
+
+/// `x.floor()` for values that fit an i32 (without SSE4.1 that is a slow library call).
+#[inline]
+pub fn floor(x: f32) -> f32 {
+    let i = x as i32 as f32;
+    if i > x {
+        i - 1.0
+    } else {
+        i
     }
 }
 

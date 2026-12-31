@@ -7,6 +7,7 @@
 
 use super::biquad::{Biquad, Coeffs};
 use super::util::{db_to_gain, tc_coeff, DelayLine, Smooth};
+use super::BLOCK;
 use crate::model::FxType;
 use std::f32::consts::{PI, TAU};
 
@@ -239,29 +240,66 @@ impl FxUnit {
         }
     }
 
-    #[inline]
+    /// One sample.
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let want = self.p.on && self.p.kind == self.kind;
-        if want {
-            self.env = (self.env + self.env_step).min(1.0);
-        } else {
-            self.env = (self.env - self.env_step).max(0.0);
-            if self.env <= 0.0 {
-                // another effect takes over (or the unit is off): `set` starts it afresh
-                if self.p.on {
-                    self.kind = self.p.kind;
-                    self.reset();
+        let (mut l, mut r) = ([l], [r]);
+        self.process_block(&mut l, &mut r);
+        (l[0], r[0])
+    }
+
+    /// A block, in place.
+    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let mut at = 0;
+        while at < l.len() {
+            let want = self.p.on && self.p.kind == self.kind;
+            // while it fades, one by one
+            let n = if want && self.env >= 1.0 { l.len() - at } else { 1 };
+            self.env = if want { (self.env + self.env_step).min(1.0) } else { (self.env - self.env_step).max(0.0) };
+            if self.env > 0.0 {
+                self.run(&mut l[at..at + n], &mut r[at..at + n]);
+            } else if self.p.on {
+                // another effect takes over (`set` starts it afresh)
+                self.kind = self.p.kind;
+                self.reset();
+            }
+            at += n;
+        }
+    }
+
+    fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(BLOCK);
+        let (mut a, mut c, mut m) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        let (a, c, m) = (&mut a[..n], &mut c[..n], &mut m[..n]);
+        self.amount.fill(a);
+        self.color.fill(c);
+        self.mix.fill(m);
+        let (mut wl, mut wr) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (wl, wr) = (&mut wl[..n], &mut wr[..n]);
+        wl.copy_from_slice(&l[..n]);
+        wr.copy_from_slice(&r[..n]);
+        match self.kind {
+            FxType::Chorus => self.chorus(wl, wr, a, c),
+            FxType::Flanger => self.flanger(wl, wr, a, c),
+            FxType::Wobble => self.wobble(wl, wr, a, c),
+            _ => {
+                for k in 0..n {
+                    (wl[k], wr[k]) = self.sample(wl[k], wr[k], a[k], c[k]);
+                    self.next_phase();
+                    self.ctl = (self.ctl + 1) % CTL;
                 }
-                return (l, r);
             }
         }
-        let (a, c) = (self.amount.next(), self.color.next());
-        let m = self.mix.next() * self.env;
-        let (wl, wr) = match self.kind {
-            FxType::Chorus => self.chorus(l, r, a, c),
-            FxType::Flanger => self.flanger(l, r, a, c),
+        for k in 0..n {
+            let m = m[k] * self.env;
+            l[k] += (soft_guard(wl[k]) - l[k]) * m;
+            r[k] += (soft_guard(wr[k]) - r[k]) * m;
+        }
+    }
+
+    /// The effects that work sample by sample.
+    fn sample(&mut self, l: f32, r: f32, a: f32, c: f32) -> (f32, f32) {
+        match self.kind {
             FxType::Phaser => self.phaser(l, r, a, c),
-            FxType::Wobble => self.wobble(l, r, a, c),
             FxType::AutoPan => {
                 let s = a * shaped((TAU * self.phase).sin(), c);
                 let (sn, cs) = (0.25 * PI * (1.0 + s)).sin_cos();
@@ -282,20 +320,19 @@ impl FxUnit {
             }
             FxType::Ott => self.ott(l, r, a, c),
             FxType::TapeStop => self.tape_stop(l, r, a, c),
-        };
+            FxType::Chorus | FxType::Flanger | FxType::Wobble => (l, r),
+        }
+    }
+
+    /// The position in the cycle, then on by one sample.
+    #[inline]
+    fn next_phase(&mut self) -> f32 {
+        let p = self.phase;
         self.phase += self.dphi;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
         }
-        self.ctl = (self.ctl + 1) % CTL;
-        (l + (soft_guard(wl) - l) * m, r + (soft_guard(wr) - r) * m)
-    }
-
-    /// A block, in place.
-    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32]) {
-        for (l, r) in l.iter_mut().zip(r) {
-            (*l, *r) = self.process(*l, *r);
-        }
+        p
     }
 
     #[inline]
@@ -305,14 +342,31 @@ impl FxUnit {
         self.valid = self.valid.saturating_add(1);
     }
 
+    /// Fade at the start of what the line knows: nothing older than the last reset.
+    #[inline]
+    fn known(valid: usize, d: f32) -> f32 {
+        ((valid as f32 - d - 3.0) * (1.0 / 256.0)).clamp(0.0, 1.0)
+    }
+
     #[inline]
     fn read(&self, ch: usize, d: f32) -> f32 {
-        // nothing older than the last reset, and that start fades in
-        let known = self.valid as f32 - d - 3.0;
-        if known <= 0.0 {
-            0.0
+        let g = Self::known(self.valid, d);
+        if g > 0.0 {
+            self.line[ch].read_cubic(d) * g
         } else {
-            self.line[ch].read_cubic(d) * (known * (1.0 / 256.0)).min(1.0)
+            0.0
+        }
+    }
+
+    /// Reads for a block with one delay per sample, `valid` samples known at the first one;
+    /// `back` as in [`DelayLine::linear_block`].
+    fn read_block(&self, ch: usize, d: &[f32], back: isize, valid: usize, out: &mut [f32]) {
+        self.line[ch].cubic_block(d, back, usize::MAX, out);
+        if d.iter().any(|&d| Self::known(valid, d) < 1.0) {
+            for (k, (y, &d)) in out.iter_mut().zip(d).enumerate() {
+                let g = Self::known(valid + k, d);
+                *y = if g > 0.0 { *y * g } else { 0.0 };
+            }
         }
     }
 
@@ -322,40 +376,80 @@ impl FxUnit {
         (ratio / (TAU * self.dphi)).min(max_ms * 0.001 * self.sr)
     }
 
-    fn chorus(&mut self, l: f32, r: f32, a: f32, c: f32) -> (f32, f32) {
-        self.push(l, r);
-        let depth = a * self.swing(0.014, 5.0);
-        let base = (6.0 + 16.0 * c) * 0.001 * self.sr + depth;
-        let mut v = [0.0f32; 4];
-        for (i, v) in v.iter_mut().enumerate() {
-            let s = (TAU * (self.phase + 0.25 * i as f32)).sin();
-            *v = self.read(i & 1, base * (1.0 + 0.23 * i as f32) + depth * s);
+    fn chorus(&mut self, l: &mut [f32], r: &mut [f32], a: &[f32], c: &[f32]) {
+        let (n, first) = (l.len(), self.valid + 1);
+        self.line[0].write_block(l);
+        self.line[1].write_block(r);
+        self.valid = self.valid.saturating_add(n);
+        let swing = self.swing(0.014, 5.0);
+        let mut d = [[0.0; BLOCK]; 4];
+        for k in 0..n {
+            let depth = a[k] * swing;
+            let base = (6.0 + 16.0 * c[k]) * 0.001 * self.sr + depth;
+            let phase = self.next_phase();
+            for (i, d) in d.iter_mut().enumerate() {
+                let s = (TAU * (phase + 0.25 * i as f32)).sin();
+                d[k] = base * (1.0 + 0.23 * i as f32) + depth * s;
+            }
         }
-        let g = 0.35 + 0.45 * a;
-        (0.75 * l + g * v[0] + 0.5 * g * v[2], 0.75 * r + g * v[1] + 0.5 * g * v[3])
+        let mut v = [[0.0; BLOCK]; 4];
+        for (i, (v, d)) in v.iter_mut().zip(&d).enumerate() {
+            self.read_block(i & 1, &d[..n], n as isize - 1, first, &mut v[..n]);
+        }
+        for k in 0..n {
+            let g = 0.35 + 0.45 * a[k];
+            l[k] = 0.75 * l[k] + g * v[0][k] + 0.5 * g * v[2][k];
+            r[k] = 0.75 * r[k] + g * v[1][k] + 0.5 * g * v[3][k];
+        }
     }
 
-    fn flanger(&mut self, l: f32, r: f32, a: f32, c: f32) -> (f32, f32) {
-        let fb = 0.85 * c;
-        self.push(soft(l + self.feedback[0] * fb), soft(r + self.feedback[1] * fb));
-        let ms = 0.001 * self.sr;
-        let depth = a * self.swing(0.03, 3.0);
-        let mut d = [0.0; 2];
-        for (ch, d) in d.iter_mut().enumerate() {
-            let s = 0.5 - 0.5 * (TAU * (self.phase + 0.2 * ch as f32)).cos();
-            *d = self.read(ch, 0.4 * ms + 2.0 * depth * s);
+    fn flanger(&mut self, l: &mut [f32], r: &mut [f32], a: &[f32], c: &[f32]) {
+        let shortest = 0.4 * (0.001 * self.sr);
+        let swing = self.swing(0.03, 3.0);
+        // the shortest delay is longer than a piece: its echoes are all in the lines already
+        let piece = (shortest as usize).saturating_sub(1).max(1);
+        for (((l, r), a), c) in l.chunks_mut(piece).zip(r.chunks_mut(piece)).zip(a.chunks(piece)).zip(c.chunks(piece)) {
+            let (n, first) = (l.len(), self.valid + 1);
+            let mut d = [[0.0; BLOCK]; 2];
+            for k in 0..n {
+                let depth = a[k] * swing;
+                let phase = self.next_phase();
+                for (ch, d) in d.iter_mut().enumerate() {
+                    let s = 0.5 - 0.5 * (TAU * (phase + 0.2 * ch as f32)).cos();
+                    d[k] = shortest + 2.0 * depth * s;
+                }
+            }
+            for (ch, x) in [l, r].into_iter().enumerate() {
+                let (mut y, mut to) = ([0.0; BLOCK], [0.0; BLOCK]);
+                self.read_block(ch, &d[ch][..n], -1, first, &mut y[..n]);
+                for k in 0..n {
+                    to[k] = soft(x[k] + self.feedback[ch] * (0.85 * c[k]));
+                    self.feedback[ch] = y[k];
+                    x[k] = 0.7 * x[k] + (0.5 + 0.35 * a[k]) * y[k];
+                }
+                self.line[ch].write_block(&to[..n]);
+            }
+            self.valid = self.valid.saturating_add(n);
         }
-        self.feedback = d;
-        let g = 0.5 + 0.35 * a;
-        (0.7 * l + g * d[0], 0.7 * r + g * d[1])
     }
 
-    fn wobble(&mut self, l: f32, r: f32, a: f32, c: f32) -> (f32, f32) {
-        self.push(l, r);
-        let depth = a * self.swing(0.06, 14.0);
-        let base = depth + 0.001 * self.sr;
-        let at = |ch: usize| base + depth * (TAU * self.phase + 0.5 * PI * c * ch as f32).sin();
-        (self.read(0, at(0)), self.read(1, at(1)))
+    fn wobble(&mut self, l: &mut [f32], r: &mut [f32], a: &[f32], c: &[f32]) {
+        let (n, first) = (l.len(), self.valid + 1);
+        self.line[0].write_block(l);
+        self.line[1].write_block(r);
+        self.valid = self.valid.saturating_add(n);
+        let swing = self.swing(0.06, 14.0);
+        let mut d = [[0.0; BLOCK]; 2];
+        for k in 0..n {
+            let depth = a[k] * swing;
+            let base = depth + 0.001 * self.sr;
+            let phase = self.next_phase();
+            for (ch, d) in d.iter_mut().enumerate() {
+                d[k] = base + depth * (TAU * phase + 0.5 * PI * c[k] * ch as f32).sin();
+            }
+        }
+        self.read_block(0, &d[0][..n], n as isize - 1, first, l);
+        self.read_block(1, &d[1][..n], n as isize - 1, first, r);
     }
 
     fn phaser(&mut self, l: f32, r: f32, a: f32, c: f32) -> (f32, f32) {
